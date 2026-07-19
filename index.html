@@ -4883,11 +4883,28 @@ root.render(/*#__PURE__*/React.createElement(App, null));
                     <div className="bg-slate-100 rounded-xl overflow-hidden border border-slate-200 flex flex-col">
                       <div className="bg-slate-200 px-3 py-1 text-[10px] font-black uppercase text-slate-700">🔴 État Initial (Avant)</div>
                       {selectedTicketDetail.photoBefore ? (
-                        <img 
-                          src={selectedTicketDetail.photoBefore} 
-                          className="w-full h-40 object-cover"
-                          onError={(e) => { e.target.src = 'https://placehold.co/400x300/f1f5f9/94a3b8?text=Image+Invalide'; }}
-                        />
+                        <div className="relative flex-1">
+                          <img 
+                            src={selectedTicketDetail.photoBefore} 
+                            className="w-full h-40 object-cover"
+                            onError={(e) => { e.target.src = 'https://placehold.co/400x300/f1f5f9/94a3b8?text=Image+Invalide'; }}
+                          />
+                          <label className="absolute bottom-2 right-2 cursor-pointer bg-rose-600 hover:bg-rose-700 text-white font-bold py-1 px-2.5 rounded-lg text-[10px] transition-colors shadow-md">
+                            <span>Changer</span>
+                            <input 
+                              type="file" 
+                              accept="image/*" 
+                              capture="environment"
+                              className="hidden" 
+                              onChange={async (e) => {
+                                if (e.target.files && e.target.files[0]) {
+                                  const compressed = await processFile(e.target.files[0]);
+                                  handleAddPhotoBefore(selectedTicketDetail.id, compressed);
+                                }
+                              }}
+                            />
+                          </label>
+                        </div>
                       ) : (
                         <div className="p-4 text-center space-y-3 flex flex-col items-center justify-center flex-1">
                           <p className="text-xs text-slate-400">Aucune photo d'état initial.</p>
