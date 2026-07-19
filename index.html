@@ -3831,6 +3831,39 @@ root.render(/*#__PURE__*/React.createElement(App, null));
         }
       };
 
+      const handleAddPhotoBefore = async (ticketId, url) => {
+        const target = tickets.find(t => t.id === ticketId);
+        if (!target) return;
+
+        const targetUrl = url || `https://placehold.co/600x450/fee2e2/991b1b?text=AVANT:+${encodeURIComponent(target.title)}`;
+        let updates = [...(target.updates || [])];
+        const timestamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+        const userWhoUpdated = currentRole === 'manager' ? 'Manager' : (agents.find(a => a.id === currentRole)?.name || 'Agent');
+
+        updates.push({
+          date: timestamp,
+          user: userWhoUpdated,
+          text: `Photo d'état initial ("Avant") ajoutée.`
+        });
+
+        const payload = { photoBefore: targetUrl, updates };
+
+        if (supabaseClient) {
+          try {
+            await supabaseClient.from('tickets').update(payload).eq('id', ticketId);
+            fetchDataFromSupabase();
+          } catch(e) { console.error(e); }
+        } else {
+          const updated = tickets.map(t => t.id === ticketId ? { ...t, ...payload } : t);
+          setTickets(updated);
+        }
+
+        triggerNotification('Photo initiale enregistrée !');
+        if (selectedTicketDetail && selectedTicketDetail.id === ticketId) {
+          setSelectedTicketDetail({ ...selectedTicketDetail, ...payload });
+        }
+      };
+
       const handleAddPhotoAfter = async (ticketId, url) => {
         const target = tickets.find(t => t.id === ticketId);
         if (!target) return;
@@ -4849,11 +4882,32 @@ root.render(/*#__PURE__*/React.createElement(App, null));
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="bg-slate-100 rounded-xl overflow-hidden border border-slate-200 flex flex-col">
                       <div className="bg-slate-200 px-3 py-1 text-[10px] font-black uppercase text-slate-700">🔴 État Initial (Avant)</div>
-                      <img 
-                        src={selectedTicketDetail.photoBefore || 'https://placehold.co/150'} 
-                        className="w-full h-40 object-cover"
-                        onError={(e) => { e.target.src = 'https://placehold.co/400x300/f1f5f9/94a3b8?text=Aucune+Photo'; }}
-                      />
+                      {selectedTicketDetail.photoBefore ? (
+                        <img 
+                          src={selectedTicketDetail.photoBefore} 
+                          className="w-full h-40 object-cover"
+                          onError={(e) => { e.target.src = 'https://placehold.co/400x300/f1f5f9/94a3b8?text=Image+Invalide'; }}
+                        />
+                      ) : (
+                        <div className="p-4 text-center space-y-3 flex flex-col items-center justify-center flex-1">
+                          <p className="text-xs text-slate-400">Aucune photo d'état initial.</p>
+                          <label className="cursor-pointer bg-rose-600 hover:bg-rose-700 text-white font-bold py-1.5 px-3 rounded-xl text-xs transition-colors">
+                            <span>Prendre photo</span>
+                            <input 
+                              type="file" 
+                              accept="image/*" 
+                              capture="environment"
+                              className="hidden" 
+                              onChange={async (e) => {
+                                if (e.target.files && e.target.files[0]) {
+                                  const compressed = await processFile(e.target.files[0]);
+                                  handleAddPhotoBefore(selectedTicketDetail.id, compressed);
+                                }
+                              }}
+                            />
+                          </label>
+                        </div>
+                      )}
                     </div>
 
                     <div className="bg-slate-100 rounded-xl overflow-hidden border border-slate-200 flex flex-col">
