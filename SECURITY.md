@@ -23,6 +23,25 @@ Ce qui a été corrigé (décembre 2026) :
 - Réparation de la structure HTML : le script compilé dans le `<head>`
   n'était jamais fermé, tout le `<body>` était avalé comme texte de script.
 
+## Synchronisation Supabase (décembre 2026)
+
+L'appli est branchée par défaut sur le projet Supabase « ayaclean's Project »
+(région eu-west-3, Paris) : les données (agents, bâtiments, tickets,
+pointages) sont sauvegardées sur le serveur et se synchronisent
+automatiquement entre appareils, en temps réel pour les tickets et les
+pointages. La configuration par défaut (URL + clé publishable, publique par
+conception) est dans le code ; l'écran de configuration permet toujours de la
+surcharger. Le script `supabase/setup.sql` crée les colonnes manquantes,
+active la RLS et le temps réel.
+
+**Limite honnête** : l'authentification reste côté navigateur, donc l'appli
+utilise le rôle `anon` et les politiques RLS actuelles autorisent ce rôle en
+lecture/écriture sur les 4 tables. La synchronisation fonctionne, mais toute
+personne connaissant l'URL du projet et la clé publishable (publique) peut
+lire et modifier ces tables. La vraie sécurité viendra avec Supabase Auth et
+des politiques RLS par rôle (point 4 et 5 ci-dessous), à faire avant de vrais
+clients.
+
 ## Avant tout usage réel (vrais clients, vrais agents)
 
 1. **Passer le dépôt GitHub en privé** (Settings → General → Danger Zone →
