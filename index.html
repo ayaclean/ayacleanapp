@@ -405,6 +405,54 @@ function ayacleanRestoreDemoSecrets(list) {
   });
 }
 
+// Supabase renvoie { error } sans lever d'exception : on transforme toute erreur
+// d'écriture/lecture en exception pour que les try/catch existants la traitent,
+// et on prévient l'interface (notification d'erreur, pas de faux succès).
+function ayacleanWrapSupabaseBuilder(builder) {
+  return new Proxy(builder, {
+    get: function (target, prop) {
+      if (prop === 'then') {
+        return function (onFulfilled, onRejected) {
+          return target.then(function (res) {
+            if (res && res.error) {
+              console.error('Erreur Supabase :', res.error);
+              window.__ayacleanLastSupabaseErrorAt = Date.now();
+              if (window.__ayacleanSupabaseError) window.__ayacleanSupabaseError(res.error);
+              throw res.error;
+            }
+            return res;
+          }).then(onFulfilled, onRejected);
+        };
+      }
+      var value = target[prop];
+      if (typeof value === 'function') {
+        return function () {
+          var result = value.apply(target, arguments);
+          if (result && typeof result.then === 'function' && typeof result.eq === 'function') {
+            return ayacleanWrapSupabaseBuilder(result);
+          }
+          return result;
+        };
+      }
+      return value;
+    }
+  });
+}
+function ayacleanWrapSupabaseClient(client) {
+  if (!client || client.__ayacleanWrapped) return client;
+  var originalFrom = client.from.bind(client);
+  client.from = function (table) { return ayacleanWrapSupabaseBuilder(originalFrom(table)); };
+  client.__ayacleanWrapped = true;
+  return client;
+}
+function ayacleanResolveDbConfig(parsed) {
+  var fallback = { url: 'https://yookohpsfxdkltwvyrcm.supabase.co', anonKey: 'sb_publishable_3e9cdp4BE7_BhMuOcCic1Q_RldLT36x', active: true };
+  if (!parsed || !parsed.url || !parsed.anonKey || parsed.active === false) return fallback;
+  // Ancienne clé périmée pour ce même projet : revenir à la config par défaut valide.
+  if (String(parsed.url).indexOf('yookohpsfxdkltwvyrcm.supabase.co') !== -1 && parsed.anonKey !== fallback.anonKey) return fallback;
+  return parsed;
+}
+
 var INITIAL_BUILDINGS = [{
   id: 'b1',
   name: 'Résidence Les Alizés',
@@ -627,11 +675,7 @@ function App() {
       try {
         var saved = localStorage.getItem('ayaclean_db_config');
         var parsed = saved ? JSON.parse(saved) : null;
-        return parsed && parsed.url && parsed.anonKey ? parsed : {
-          url: 'https://yookohpsfxdkltwvyrcm.supabase.co',
-          anonKey: 'sb_publishable_3e9cdp4BE7_BhMuOcCic1Q_RldLT36x',
-          active: true
-        };
+        return ayacleanResolveDbConfig(parsed);
       } catch (e) {
         return {
           url: 'https://yookohpsfxdkltwvyrcm.supabase.co',
@@ -648,7 +692,7 @@ function App() {
   var supabaseClient = useMemo(function () {
     if (dbConfig.active && dbConfig.url && dbConfig.anonKey && window.supabase) {
       try {
-        return window.supabase.createClient(dbConfig.url, dbConfig.anonKey);
+        return ayacleanWrapSupabaseClient(window.supabase.createClient(dbConfig.url, dbConfig.anonKey));
       } catch (err) {
         console.error("Échec d'initialisation du client Supabase :", err);
         return null;
@@ -1024,6 +1068,7 @@ function App() {
   }, [currentUser]);
   var triggerNotification = function triggerNotification(message) {
     var type = arguments.length > 1 && arguments[1] !== undefined ? arguments[1] : 'success';
+    if (type !== 'error' && window.__ayacleanLastSupabaseErrorAt && Date.now() - window.__ayacleanLastSupabaseErrorAt < 3000) return;
     setNotification({
       message: message,
       type: type
@@ -1032,6 +1077,7 @@ function App() {
       return setNotification(null);
     }, 4000);
   };
+  window.__ayacleanSupabaseError = function (err) { triggerNotification('Erreur de sauvegarde sur le serveur : ' + ((err && err.message) || err) + '. Vos données restent affichées sur cet appareil.', 'error'); };
   var handleLogin = async function handleLogin(e) {
     e.preventDefault();
     setLoginError('');
@@ -1172,6 +1218,8 @@ function App() {
               }
               return a;
             });
+            setAgents(updatedAgents);
+            setCheckIns(function (prev) { return prev.some(function (c) { return c.id === newLog.id; }) ? prev : [newLog].concat(prev); });
             if (!supabaseClient) {
               _context2.n = 7;
               break;
@@ -1196,8 +1244,7 @@ function App() {
             _context2.n = 8;
             break;
           case 7:
-            setAgents(updatedAgents);
-            setCheckIns([newLog].concat(_toConsumableArray(checkIns)));
+            break;
           case 8:
             setShowScannerModal(false);
             setSimulatedScanBuildingId('');
@@ -1249,13 +1296,13 @@ function App() {
       rating: 5.0,
       avatarColor: colors[Math.floor(Math.random() * colors.length)]
     };
+    setAgents(function (prev) { return prev.some(function (a) { return a.id === created.id; }) ? prev : prev.concat([created]); });
     if (supabaseClient) {
       try {
-        await supabaseClient.from('agents').insert(ayacleanStripAgentSecrets([created]));
+        var agentRes = await supabaseClient.from('agents').insert(ayacleanStripAgentSecrets([created]));
+        if (agentRes && agentRes.error) throw agentRes.error;
         _fetchDataFromSupabase();
       } catch (err) { console.error(err); }
-    } else {
-      setAgents(agents.concat([created]));
     }
     setNewAgent({ name: '', email: '', password: '', phone: '', status: 'En service' });
     setShowAddAgentModal(false);
@@ -1371,14 +1418,13 @@ function App() {
     var created = _objectSpread(_objectSpread({ id: 'b' + Date.now() }, payload), {}, {
       imageColor: colors[Math.floor(Math.random() * colors.length)]
     });
+    setBuildings(function (prev) { return prev.some(function (b) { return b.id === created.id; }) ? prev : prev.concat([created]); });
     if (supabaseClient) {
       try {
         var res2 = await supabaseClient.from('buildings').insert([created]);
         if (res2 && res2.error) throw res2.error;
         _fetchDataFromSupabase();
       } catch (err) { console.error(err); }
-    } else {
-      setBuildings([].concat(_toConsumableArray(buildings), [created]));
     }
     closeBuildingModal();
     triggerNotification('Nouvel immeuble enregistré !');
@@ -1439,6 +1485,7 @@ function App() {
                 })) === null || _agents$find === void 0 ? void 0 : _agents$find.name) || 'l\'agent')
               });
             }
+            setTickets(function (prev) { return prev.some(function (t) { return t.id === created.id; }) ? prev : [created].concat(prev); });
             if (!supabaseClient) {
               _context6.n = 6;
               break;
@@ -1458,7 +1505,7 @@ function App() {
             _context6.n = 7;
             break;
           case 6:
-            setTickets([created].concat(_toConsumableArray(tickets)));
+            break;
           case 7:
             setNewTicket({
               title: '',
@@ -3244,6 +3291,54 @@ function ayacleanRestoreDemoSecrets(list) {
   });
 }
 
+// Supabase renvoie { error } sans lever d'exception : on transforme toute erreur
+// d'écriture/lecture en exception pour que les try/catch existants la traitent,
+// et on prévient l'interface (notification d'erreur, pas de faux succès).
+function ayacleanWrapSupabaseBuilder(builder) {
+  return new Proxy(builder, {
+    get: function (target, prop) {
+      if (prop === 'then') {
+        return function (onFulfilled, onRejected) {
+          return target.then(function (res) {
+            if (res && res.error) {
+              console.error('Erreur Supabase :', res.error);
+              window.__ayacleanLastSupabaseErrorAt = Date.now();
+              if (window.__ayacleanSupabaseError) window.__ayacleanSupabaseError(res.error);
+              throw res.error;
+            }
+            return res;
+          }).then(onFulfilled, onRejected);
+        };
+      }
+      var value = target[prop];
+      if (typeof value === 'function') {
+        return function () {
+          var result = value.apply(target, arguments);
+          if (result && typeof result.then === 'function' && typeof result.eq === 'function') {
+            return ayacleanWrapSupabaseBuilder(result);
+          }
+          return result;
+        };
+      }
+      return value;
+    }
+  });
+}
+function ayacleanWrapSupabaseClient(client) {
+  if (!client || client.__ayacleanWrapped) return client;
+  var originalFrom = client.from.bind(client);
+  client.from = function (table) { return ayacleanWrapSupabaseBuilder(originalFrom(table)); };
+  client.__ayacleanWrapped = true;
+  return client;
+}
+function ayacleanResolveDbConfig(parsed) {
+  var fallback = { url: 'https://yookohpsfxdkltwvyrcm.supabase.co', anonKey: 'sb_publishable_3e9cdp4BE7_BhMuOcCic1Q_RldLT36x', active: true };
+  if (!parsed || !parsed.url || !parsed.anonKey || parsed.active === false) return fallback;
+  // Ancienne clé périmée pour ce même projet : revenir à la config par défaut valide.
+  if (String(parsed.url).indexOf('yookohpsfxdkltwvyrcm.supabase.co') !== -1 && parsed.anonKey !== fallback.anonKey) return fallback;
+  return parsed;
+}
+
 const INITIAL_BUILDINGS = [
       { id: 'b1', name: 'Résidence Les Alizés', address: '12 Avenue des Champs, Paris', floors: 8, client: 'Syndic Nexity', contact: 'M. Dupont (06 12 34 56 78)', imageColor: 'bg-indigo-100 text-indigo-600' },
       { id: 'b2', name: 'Tour Horizon', address: '45 Quai de la Seine, Courbevoie', floors: 15, client: 'Gecina', contact: 'Mme. Martin (06 98 76 54 32)', imageColor: 'bg-emerald-100 text-emerald-600' },
@@ -3379,7 +3474,7 @@ const INITIAL_BUILDINGS = [
         try {
           const saved = localStorage.getItem('ayaclean_db_config');
           const parsed = saved ? JSON.parse(saved) : null;
-          return parsed && parsed.url && parsed.anonKey ? parsed : { url: 'https://yookohpsfxdkltwvyrcm.supabase.co', anonKey: 'sb_publishable_3e9cdp4BE7_BhMuOcCic1Q_RldLT36x', active: true };
+          return ayacleanResolveDbConfig(parsed);
         } catch (e) {
           return { url: 'https://yookohpsfxdkltwvyrcm.supabase.co', anonKey: 'sb_publishable_3e9cdp4BE7_BhMuOcCic1Q_RldLT36x', active: true };
         }
@@ -3389,7 +3484,7 @@ const INITIAL_BUILDINGS = [
       const supabaseClient = useMemo(() => {
         if (dbConfig.active && dbConfig.url && dbConfig.anonKey && window.supabase) {
           try {
-            return window.supabase.createClient(dbConfig.url, dbConfig.anonKey);
+            return ayacleanWrapSupabaseClient(window.supabase.createClient(dbConfig.url, dbConfig.anonKey));
           } catch (err) {
             console.error("Échec d'initialisation du client Supabase :", err);
             return null;
@@ -3607,9 +3702,11 @@ const INITIAL_BUILDINGS = [
       }, [currentUser]);
 
       const triggerNotification = (message, type = 'success') => {
+        if (type !== 'error' && window.__ayacleanLastSupabaseErrorAt && Date.now() - window.__ayacleanLastSupabaseErrorAt < 3000) return;
         setNotification({ message, type });
         setTimeout(() => setNotification(null), 4000);
       };
+      window.__ayacleanSupabaseError = (err) => { triggerNotification('Erreur de sauvegarde sur le serveur : ' + ((err && err.message) || err) + '. Vos données restent affichées sur cet appareil.', 'error'); };
 
       const handleLogin = async (e) => {
         e.preventDefault();
@@ -3744,17 +3841,18 @@ const INITIAL_BUILDINGS = [
           return a;
         });
 
+        setAgents(updatedAgents);
+        setCheckIns(prev => prev.some(c => c.id === newLog.id) ? prev : [newLog, ...prev]);
         if (supabaseClient) {
           try {
-            await supabaseClient.from('checkins').insert([newLog]);
-            await supabaseClient.from('agents').update({ status: newType === 'Arrivée' ? 'En service' : 'Fin de service' }).eq('id', currentRole);
+            const { error } = await supabaseClient.from('checkins').insert([newLog]);
+            if (error) throw error;
+            const { error: agentError } = await supabaseClient.from('agents').update({ status: newType === 'Arrivée' ? 'En service' : 'Fin de service' }).eq('id', currentRole);
+            if (agentError) throw agentError;
             fetchDataFromSupabase();
           } catch (e) {
             console.error(e);
           }
-        } else {
-          setAgents(updatedAgents);
-          setCheckIns([newLog, ...checkIns]);
         }
 
         setShowScannerModal(false);
@@ -3804,13 +3902,13 @@ const INITIAL_BUILDINGS = [
           avatarColor: randomColor
         };
 
+        setAgents(prev => prev.some(a => a.id === created.id) ? prev : [...prev, created]);
         if (supabaseClient) {
           try {
-            await supabaseClient.from('agents').insert(ayacleanStripAgentSecrets([created]));
+            const { error } = await supabaseClient.from('agents').insert(ayacleanStripAgentSecrets([created]));
+            if (error) throw error;
             fetchDataFromSupabase();
           } catch(err) { console.error(err); }
-        } else {
-          setAgents([...agents, created]);
         }
 
         setNewAgent({ name: '', email: '', password: '', phone: '', status: 'En service' });
@@ -3899,14 +3997,13 @@ const INITIAL_BUILDINGS = [
           imageColor: randomColor
         };
 
+        setBuildings(prev => prev.some(b => b.id === created.id) ? prev : [...prev, created]);
         if (supabaseClient) {
           try {
             const { error } = await supabaseClient.from('buildings').insert([created]);
             if (error) throw error;
             fetchDataFromSupabase();
           } catch(err) { console.error(err); }
-        } else {
-          setBuildings([...buildings, created]);
         }
 
         closeBuildingModal();
@@ -3960,13 +4057,13 @@ const INITIAL_BUILDINGS = [
           });
         }
 
+        setTickets(prev => prev.some(t => t.id === created.id) ? prev : [created, ...prev]);
         if (supabaseClient) {
           try {
-            await supabaseClient.from('tickets').insert([created]);
+            const { error } = await supabaseClient.from('tickets').insert([created]);
+            if (error) throw error;
             fetchDataFromSupabase();
           } catch(err) { console.error(err); }
-        } else {
-          setTickets([created, ...tickets]);
         }
 
         setNewTicket({ title: '', buildingId: '', floor: '', category: 'Propreté', priority: 'Moyenne', description: '', agentId: 'none', photoBefore: '', photoAfter: '' });
