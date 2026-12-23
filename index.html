@@ -167,6 +167,20 @@ var Icons = {
       d: "m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0"
     }));
   },
+  Pencil: function Pencil() {
+    return /*#__PURE__*/React.createElement("svg", {
+      xmlns: "http://www.w3.org/2000/svg",
+      fill: "none",
+      viewBox: "0 0 24 24",
+      strokeWidth: "2",
+      stroke: "currentColor",
+      className: "w-inherit h-inherit"
+    }, /*#__PURE__*/React.createElement("path", {
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      d: "m16.862 3.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125"
+    }));
+  },
   Clock: function Clock() {
     return /*#__PURE__*/React.createElement("svg", {
       xmlns: "http://www.w3.org/2000/svg",
@@ -802,6 +816,14 @@ function App() {
     _useState64 = _slicedToArray(_useState63, 2),
     confirmDeleteAgentId = _useState64[0],
     setConfirmDeleteAgentId = _useState64[1];
+  var _useState65 = useState(null),
+    _useState66 = _slicedToArray(_useState65, 2),
+    editingBuildingId = _useState66[0],
+    setEditingBuildingId = _useState66[1];
+  var _useState67 = useState(null),
+    _useState68 = _slicedToArray(_useState67, 2),
+    confirmDeleteBuildingId = _useState68[0],
+    setConfirmDeleteBuildingId = _useState68[1];
   var scannerContainerRef = useRef(null);
   var html5QrCodeRef = useRef(null);
 
@@ -1299,67 +1321,86 @@ function App() {
     }
     return handleDeleteAgent;
   }();
-  var handleAddBuilding = /*#__PURE__*/function () {
-    var _handleAddBuilding = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee5(e) {
-      var colors, randomColor, created, _t5;
-      return _regenerator().w(function (_context5) {
-        while (1) switch (_context5.p = _context5.n) {
-          case 0:
-            e.preventDefault();
-            if (!(!newBuilding.name || !newBuilding.address)) {
-              _context5.n = 1;
-              break;
-            }
-            return _context5.a(2);
-          case 1:
-            colors = ['bg-indigo-100 text-indigo-600', 'bg-emerald-100 text-emerald-600', 'bg-amber-100 text-amber-600', 'bg-sky-100 text-sky-600', 'bg-rose-100 text-rose-600'];
-            randomColor = colors[Math.floor(Math.random() * colors.length)];
-            created = _objectSpread(_objectSpread({
-              id: 'b' + Date.now()
-            }, newBuilding), {}, {
-              floors: Number(newBuilding.floors) || 1,
-              imageColor: randomColor
-            });
-            if (!supabaseClient) {
-              _context5.n = 6;
-              break;
-            }
-            _context5.p = 2;
-            _context5.n = 3;
-            return supabaseClient.from('buildings').insert([created]);
-          case 3:
-            _fetchDataFromSupabase();
-            _context5.n = 5;
-            break;
-          case 4:
-            _context5.p = 4;
-            _t5 = _context5.v;
-            console.error(_t5);
-          case 5:
-            _context5.n = 7;
-            break;
-          case 6:
-            setBuildings([].concat(_toConsumableArray(buildings), [created]));
-          case 7:
-            setNewBuilding({
-              name: '',
-              address: '',
-              floors: '',
-              client: '',
-              contact: ''
-            });
-            setShowAddBuildingModal(false);
-            triggerNotification('Nouvel immeuble enregistré !');
-          case 8:
-            return _context5.a(2);
-        }
-      }, _callee5, null, [[2, 4]]);
-    }));
-    function handleAddBuilding(_x5) {
-      return _handleAddBuilding.apply(this, arguments);
+  var openAddBuildingModal = function openAddBuildingModal() {
+    setEditingBuildingId(null);
+    setNewBuilding({ name: '', address: '', floors: '', client: '', contact: '' });
+    setShowAddBuildingModal(true);
+  };
+  var openEditBuildingModal = function openEditBuildingModal(building) {
+    setEditingBuildingId(building.id);
+    setNewBuilding({
+      name: building.name || '',
+      address: building.address || '',
+      floors: building.floors != null ? String(building.floors) : '',
+      client: building.client || '',
+      contact: building.contact || ''
+    });
+    setShowAddBuildingModal(true);
+  };
+  var closeBuildingModal = function closeBuildingModal() {
+    setShowAddBuildingModal(false);
+    setEditingBuildingId(null);
+    setNewBuilding({ name: '', address: '', floors: '', client: '', contact: '' });
+  };
+  var handleAddBuilding = async function handleAddBuilding(e) {
+    e.preventDefault();
+    if (!newBuilding.name || !newBuilding.address) return;
+    var payload = {
+      name: newBuilding.name,
+      address: newBuilding.address,
+      floors: Number(newBuilding.floors) || 1,
+      client: newBuilding.client || '',
+      contact: newBuilding.contact || ''
+    };
+    if (editingBuildingId) {
+      setBuildings(buildings.map(function (b) {
+        return b.id === editingBuildingId ? _objectSpread(_objectSpread({}, b), payload) : b;
+      }));
+      if (supabaseClient) {
+        try {
+          var res = await supabaseClient.from('buildings').update(payload).eq('id', editingBuildingId);
+          if (res && res.error) throw res.error;
+          _fetchDataFromSupabase();
+        } catch (err) { console.error(err); }
+      }
+      closeBuildingModal();
+      triggerNotification('Immeuble modifié !');
+      return;
     }
-    return handleAddBuilding;
-  }();
+    var colors = ['bg-indigo-100 text-indigo-600', 'bg-emerald-100 text-emerald-600', 'bg-amber-100 text-amber-600', 'bg-sky-100 text-sky-600', 'bg-rose-100 text-rose-600'];
+    var created = _objectSpread(_objectSpread({ id: 'b' + Date.now() }, payload), {}, {
+      imageColor: colors[Math.floor(Math.random() * colors.length)]
+    });
+    if (supabaseClient) {
+      try {
+        var res2 = await supabaseClient.from('buildings').insert([created]);
+        if (res2 && res2.error) throw res2.error;
+        _fetchDataFromSupabase();
+      } catch (err) { console.error(err); }
+    } else {
+      setBuildings([].concat(_toConsumableArray(buildings), [created]));
+    }
+    closeBuildingModal();
+    triggerNotification('Nouvel immeuble enregistré !');
+  };
+  var handleDeleteBuilding = async function handleDeleteBuilding(id) {
+    setBuildings(buildings.filter(function (b) { return b.id !== id; }));
+    setTickets(tickets.map(function (t) {
+      return t.buildingId === id ? _objectSpread(_objectSpread({}, t), {}, { buildingId: 'none' }) : t;
+    }));
+    if (filterBuilding === id) setFilterBuilding('all');
+    if (supabaseClient) {
+      try {
+        var r1 = await supabaseClient.from('tickets').update({ buildingId: 'none' }).eq('buildingId', id);
+        if (r1 && r1.error) throw r1.error;
+        var r2 = await supabaseClient.from('buildings').delete().eq('id', id);
+        if (r2 && r2.error) throw r2.error;
+        _fetchDataFromSupabase();
+      } catch (err) { console.error(err); }
+    }
+    triggerNotification("L'immeuble a été supprimé.", 'info');
+    setConfirmDeleteBuildingId(null);
+  };
   var handleAddTicket = /*#__PURE__*/function () {
     var _handleAddTicket = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee6(e) {
       var fallbackPhotoBefore, created, _agents$find, _t6;
@@ -2050,7 +2091,7 @@ function App() {
     className: "flex flex-wrap gap-4 pt-2"
   }, /*#__PURE__*/React.createElement("button", {
     onClick: function onClick() {
-      return setShowAddBuildingModal(true);
+      return openAddBuildingModal();
     },
     className: "bg-white text-indigo-950 hover:bg-slate-100 font-bold px-4 py-2 rounded-xl text-xs sm:text-sm shadow-sm transition-all flex items-center gap-2 cursor-pointer"
   }, /*#__PURE__*/React.createElement("div", {
@@ -2146,7 +2187,7 @@ function App() {
     className: "text-xs text-slate-500"
   }, "Visualisez les r\xE9sidences et g\xE9rez leurs QR codes de pointage.")), /*#__PURE__*/React.createElement("button", {
     onClick: function onClick() {
-      return setShowAddBuildingModal(true);
+      return openAddBuildingModal();
     },
     className: "flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded-xl text-sm shadow-sm transition-colors cursor-pointer"
   }, /*#__PURE__*/React.createElement("div", {
@@ -2174,7 +2215,9 @@ function App() {
       className: "font-bold text-slate-900 text-base"
     }, building.name), /*#__PURE__*/React.createElement("p", {
       className: "text-xs text-slate-500 flex items-center gap-1"
-    }, building.address))), /*#__PURE__*/React.createElement("button", {
+    }, building.address))), /*#__PURE__*/React.createElement("div", {
+      className: "flex items-center gap-2 shrink-0"
+    }, /*#__PURE__*/React.createElement("button", {
       onClick: function onClick() {
         return setShowQrModalBuilding(building);
       },
@@ -2183,7 +2226,29 @@ function App() {
       className: "w-4.5 h-4.5 text-indigo-600"
     }, /*#__PURE__*/React.createElement(Icons.QrCode, null)), /*#__PURE__*/React.createElement("span", {
       className: "hidden sm:inline"
-    }, "QR Code"))), /*#__PURE__*/React.createElement("div", {
+    }, "QR Code")), /*#__PURE__*/React.createElement("button", {
+      onClick: function onClick() {
+        return openEditBuildingModal(building);
+      },
+      title: "Modifier l'immeuble",
+      "aria-label": "Modifier l'immeuble",
+      className: "p-2 hover:bg-indigo-50 rounded-xl border border-slate-200 text-indigo-600 flex items-center gap-1.5 text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "w-4.5 h-4.5"
+    }, /*#__PURE__*/React.createElement(Icons.Pencil, null)), /*#__PURE__*/React.createElement("span", {
+      className: "hidden sm:inline"
+    }, "Modifier")), /*#__PURE__*/React.createElement("button", {
+      onClick: function onClick() {
+        return setConfirmDeleteBuildingId(building.id);
+      },
+      title: "Supprimer l'immeuble",
+      "aria-label": "Supprimer l'immeuble",
+      className: "p-2 hover:bg-rose-50 rounded-xl border border-slate-200 text-rose-600 flex items-center gap-1.5 text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+    }, /*#__PURE__*/React.createElement("div", {
+      className: "w-4.5 h-4.5"
+    }, /*#__PURE__*/React.createElement(Icons.Trash2, null)), /*#__PURE__*/React.createElement("span", {
+      className: "hidden sm:inline"
+    }, "Supprimer")))), /*#__PURE__*/React.createElement("div", {
       className: "grid grid-cols-2 gap-2 bg-slate-50 p-3 rounded-xl text-xs"
     }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("span", {
       className: "text-slate-400 block font-semibold uppercase tracking-wider text-[10px]"
@@ -2693,6 +2758,26 @@ function App() {
       return handleDeleteAgent(confirmDeleteAgentId);
     },
     className: "px-4 py-2 bg-rose-600 text-white rounded-xl"
+  }, "Supprimer")))), confirmDeleteBuildingId && /*#__PURE__*/React.createElement("div", {
+    className: "fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-2xl p-6 shadow-2xl w-full max-w-sm space-y-4 animate-in fade-in duration-200"
+  }, /*#__PURE__*/React.createElement("h3", {
+    className: "font-bold text-base text-rose-600"
+  }, "Supprimer cet immeuble ?"), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-600"
+  }, "Cette action est d\xE9finitive. Les tickets li\xE9s \xE0 cet immeuble seront conserv\xE9s, mais d\xE9tach\xE9s de l'immeuble."), /*#__PURE__*/React.createElement("div", {
+    className: "flex justify-end gap-2 text-xs font-bold"
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: function onClick() {
+      return setConfirmDeleteBuildingId(null);
+    },
+    className: "px-4 py-2 border rounded-xl"
+  }, "Annuler"), /*#__PURE__*/React.createElement("button", {
+    onClick: function onClick() {
+      return handleDeleteBuilding(confirmDeleteBuildingId);
+    },
+    className: "px-4 py-2 bg-rose-600 text-white rounded-xl"
   }, "Supprimer")))), showAddAgentModal && /*#__PURE__*/React.createElement("div", {
     className: "fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
   }, /*#__PURE__*/React.createElement("div", {
@@ -2769,9 +2854,9 @@ function App() {
     className: "bg-slate-900 text-white px-6 py-4 flex items-center justify-between"
   }, /*#__PURE__*/React.createElement("h3", {
     className: "font-bold text-sm"
-  }, "Nouvel Immeuble"), /*#__PURE__*/React.createElement("button", {
+  }, editingBuildingId ? "Modifier l'immeuble" : "Nouvel Immeuble"), /*#__PURE__*/React.createElement("button", {
     onClick: function onClick() {
-      return setShowAddBuildingModal(false);
+      return closeBuildingModal();
     },
     className: "text-slate-400 font-bold text-sm"
   }, "\u2715")), /*#__PURE__*/React.createElement("form", {
@@ -2804,17 +2889,56 @@ function App() {
     },
     className: "w-full bg-slate-50 border rounded-xl px-4 py-2 text-xs outline-none"
   })), /*#__PURE__*/React.createElement("div", {
+    className: "grid grid-cols-2 gap-2"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-bold text-slate-600 mb-1"
+  }, "Étages"), /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    min: "1",
+    placeholder: "5",
+    value: newBuilding.floors,
+    onChange: function onChange(e) {
+      return setNewBuilding(_objectSpread(_objectSpread({}, newBuilding), {}, {
+        floors: e.target.value
+      }));
+    },
+    className: "w-full bg-slate-50 border rounded-xl px-4 py-2 text-xs outline-none"
+  })), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-bold text-slate-600 mb-1"
+  }, "Client"), /*#__PURE__*/React.createElement("input", {
+    type: "text",
+    placeholder: "Syndic, société...",
+    value: newBuilding.client,
+    onChange: function onChange(e) {
+      return setNewBuilding(_objectSpread(_objectSpread({}, newBuilding), {}, {
+        client: e.target.value
+      }));
+    },
+    className: "w-full bg-slate-50 border rounded-xl px-4 py-2 text-xs outline-none"
+  }))), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {
+    className: "block text-xs font-bold text-slate-600 mb-1"
+  }, "Contact"), /*#__PURE__*/React.createElement("input", {
+    type: "text",
+    placeholder: "Nom et téléphone du contact",
+    value: newBuilding.contact,
+    onChange: function onChange(e) {
+      return setNewBuilding(_objectSpread(_objectSpread({}, newBuilding), {}, {
+        contact: e.target.value
+      }));
+    },
+    className: "w-full bg-slate-50 border rounded-xl px-4 py-2 text-xs outline-none"
+  })), /*#__PURE__*/React.createElement("div", {
     className: "flex justify-end gap-2 text-xs font-bold"
   }, /*#__PURE__*/React.createElement("button", {
     type: "button",
     onClick: function onClick() {
-      return setShowAddBuildingModal(false);
+      return closeBuildingModal();
     },
     className: "px-4 py-2 border rounded-xl"
   }, "Annuler"), /*#__PURE__*/React.createElement("button", {
     type: "submit",
     className: "px-4 py-2 bg-indigo-600 text-white rounded-xl"
-  }, "Cr\xE9er"))))), showAddTicketModal && /*#__PURE__*/React.createElement("div", {
+  }, editingBuildingId ? "Enregistrer" : "Cr\xE9er"))))), showAddTicketModal && /*#__PURE__*/React.createElement("div", {
     className: "fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
   }, /*#__PURE__*/React.createElement("div", {
     className: "bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden"
@@ -3012,6 +3136,11 @@ var _rootEl = document.getElementById('root'); if (_rootEl) { ReactDOM.createRoo
       Trash2: () => (
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor" className="w-inherit h-inherit">
           <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
+        </svg>
+      ),
+      Pencil: () => (
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="2" stroke="currentColor" className="w-inherit h-inherit">
+          <path strokeLinecap="round" strokeLinejoin="round" d="m16.862 3.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125" />
         </svg>
       ),
       Clock: () => (
@@ -3316,6 +3445,8 @@ const INITIAL_BUILDINGS = [
       // Confirmations Customisées
       const [confirmDeleteId, setConfirmDeleteId] = useState(null);
       const [confirmDeleteAgentId, setConfirmDeleteAgentId] = useState(null);
+      const [editingBuildingId, setEditingBuildingId] = useState(null);
+      const [confirmDeleteBuildingId, setConfirmDeleteBuildingId] = useState(null);
 
       const scannerContainerRef = useRef(null);
       const html5QrCodeRef = useRef(null);
@@ -3709,32 +3840,94 @@ const INITIAL_BUILDINGS = [
         setConfirmDeleteAgentId(null);
       };
 
+      const openAddBuildingModal = () => {
+        setEditingBuildingId(null);
+        setNewBuilding({ name: '', address: '', floors: '', client: '', contact: '' });
+        setShowAddBuildingModal(true);
+      };
+
+      const openEditBuildingModal = (building) => {
+        setEditingBuildingId(building.id);
+        setNewBuilding({
+          name: building.name || '',
+          address: building.address || '',
+          floors: building.floors != null ? String(building.floors) : '',
+          client: building.client || '',
+          contact: building.contact || ''
+        });
+        setShowAddBuildingModal(true);
+      };
+
+      const closeBuildingModal = () => {
+        setShowAddBuildingModal(false);
+        setEditingBuildingId(null);
+        setNewBuilding({ name: '', address: '', floors: '', client: '', contact: '' });
+      };
+
       const handleAddBuilding = async (e) => {
         e.preventDefault();
         if (!newBuilding.name || !newBuilding.address) return;
-        
+
+        const payload = {
+          name: newBuilding.name,
+          address: newBuilding.address,
+          floors: Number(newBuilding.floors) || 1,
+          client: newBuilding.client || '',
+          contact: newBuilding.contact || ''
+        };
+
+        if (editingBuildingId) {
+          setBuildings(buildings.map(b => b.id === editingBuildingId ? { ...b, ...payload } : b));
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('buildings').update(payload).eq('id', editingBuildingId);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch(err) { console.error(err); }
+          }
+          closeBuildingModal();
+          triggerNotification('Immeuble modifié !');
+          return;
+        }
+
         const colors = ['bg-indigo-100 text-indigo-600', 'bg-emerald-100 text-emerald-600', 'bg-amber-100 text-amber-600', 'bg-sky-100 text-sky-600', 'bg-rose-100 text-rose-600'];
         const randomColor = colors[Math.floor(Math.random() * colors.length)];
 
         const created = {
           id: 'b' + Date.now(),
-          ...newBuilding,
-          floors: Number(newBuilding.floors) || 1,
+          ...payload,
           imageColor: randomColor
         };
 
         if (supabaseClient) {
           try {
-            await supabaseClient.from('buildings').insert([created]);
+            const { error } = await supabaseClient.from('buildings').insert([created]);
+            if (error) throw error;
             fetchDataFromSupabase();
           } catch(err) { console.error(err); }
         } else {
           setBuildings([...buildings, created]);
         }
 
-        setNewBuilding({ name: '', address: '', floors: '', client: '', contact: '' });
-        setShowAddBuildingModal(false);
+        closeBuildingModal();
         triggerNotification('Nouvel immeuble enregistré !');
+      };
+
+      const handleDeleteBuilding = async (id) => {
+        setBuildings(buildings.filter(b => b.id !== id));
+        setTickets(tickets.map(t => t.buildingId === id ? { ...t, buildingId: 'none' } : t));
+        if (filterBuilding === id) setFilterBuilding('all');
+        if (supabaseClient) {
+          try {
+            const { error: ticketsError } = await supabaseClient.from('tickets').update({ buildingId: 'none' }).eq('buildingId', id);
+            if (ticketsError) throw ticketsError;
+            const { error } = await supabaseClient.from('buildings').delete().eq('id', id);
+            if (error) throw error;
+            fetchDataFromSupabase();
+          } catch(err) { console.error(err); }
+        }
+        triggerNotification("L'immeuble a été supprimé.", 'info');
+        setConfirmDeleteBuildingId(null);
       };
 
       const handleAddTicket = async (e) => {
@@ -4306,7 +4499,7 @@ const INITIAL_BUILDINGS = [
                       </p>
                       <div className="flex flex-wrap gap-4 pt-2">
                         <button 
-                          onClick={() => setShowAddBuildingModal(true)}
+                          onClick={openAddBuildingModal}
                           className="bg-white text-indigo-950 hover:bg-slate-100 font-bold px-4 py-2 rounded-xl text-xs sm:text-sm shadow-sm transition-all flex items-center gap-2 cursor-pointer"
                         >
                           <div className="w-4 h-4"><Icons.Building /></div>
@@ -4415,7 +4608,7 @@ const INITIAL_BUILDINGS = [
                       <p className="text-xs text-slate-500">Visualisez les résidences et gérez leurs QR codes de pointage.</p>
                     </div>
                     <button
-                      onClick={() => setShowAddBuildingModal(true)}
+                      onClick={openAddBuildingModal}
                       className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded-xl text-sm shadow-sm transition-colors cursor-pointer"
                     >
                       <div className="w-4.5 h-4.5"><Icons.Plus /></div>
@@ -4442,13 +4635,33 @@ const INITIAL_BUILDINGS = [
                                 </div>
                               </div>
                               
-                              <button
-                                onClick={() => setShowQrModalBuilding(building)}
-                                className="p-2 hover:bg-slate-100 rounded-xl border border-slate-200 text-slate-700 flex items-center gap-1.5 text-xs font-semibold shadow-sm transition-colors cursor-pointer"
-                              >
-                                <div className="w-4.5 h-4.5 text-indigo-600"><Icons.QrCode /></div>
-                                <span className="hidden sm:inline">QR Code</span>
-                              </button>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  onClick={() => setShowQrModalBuilding(building)}
+                                  className="p-2 hover:bg-slate-100 rounded-xl border border-slate-200 text-slate-700 flex items-center gap-1.5 text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+                                >
+                                  <div className="w-4.5 h-4.5 text-indigo-600"><Icons.QrCode /></div>
+                                  <span className="hidden sm:inline">QR Code</span>
+                                </button>
+                                <button
+                                  onClick={() => openEditBuildingModal(building)}
+                                  title="Modifier l'immeuble"
+                                  aria-label="Modifier l'immeuble"
+                                  className="p-2 hover:bg-indigo-50 rounded-xl border border-slate-200 text-indigo-600 flex items-center gap-1.5 text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+                                >
+                                  <div className="w-4.5 h-4.5"><Icons.Pencil /></div>
+                                  <span className="hidden sm:inline">Modifier</span>
+                                </button>
+                                <button
+                                  onClick={() => setConfirmDeleteBuildingId(building.id)}
+                                  title="Supprimer l'immeuble"
+                                  aria-label="Supprimer l'immeuble"
+                                  className="p-2 hover:bg-rose-50 rounded-xl border border-slate-200 text-rose-600 flex items-center gap-1.5 text-xs font-semibold shadow-sm transition-colors cursor-pointer"
+                                >
+                                  <div className="w-4.5 h-4.5"><Icons.Trash2 /></div>
+                                  <span className="hidden sm:inline">Supprimer</span>
+                                </button>
+                              </div>
                             </div>
 
                             <div className="grid grid-cols-2 gap-2 bg-slate-50 p-3 rounded-xl text-xs">
@@ -5017,6 +5230,20 @@ const INITIAL_BUILDINGS = [
             </div>
           )}
 
+          {/* Supprimer Immeuble */}
+          {confirmDeleteBuildingId && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+              <div className="bg-white rounded-2xl p-6 shadow-2xl w-full max-w-sm space-y-4 animate-in fade-in duration-200">
+                <h3 className="font-bold text-base text-rose-600">Supprimer cet immeuble ?</h3>
+                <p className="text-xs text-slate-600">Cette action est définitive. Les tickets liés à cet immeuble seront conservés, mais détachés de l'immeuble.</p>
+                <div className="flex justify-end gap-2 text-xs font-bold">
+                  <button onClick={() => setConfirmDeleteBuildingId(null)} className="px-4 py-2 border rounded-xl">Annuler</button>
+                  <button onClick={() => handleDeleteBuilding(confirmDeleteBuildingId)} className="px-4 py-2 bg-rose-600 text-white rounded-xl">Supprimer</button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Ajouter Agent */}
           {showAddAgentModal && (
             <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
@@ -5069,8 +5296,8 @@ const INITIAL_BUILDINGS = [
             <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
               <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
                 <div className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between">
-                  <h3 className="font-bold text-sm">Nouvel Immeuble</h3>
-                  <button onClick={() => setShowAddBuildingModal(false)} className="text-slate-400 font-bold text-sm">✕</button>
+                  <h3 className="font-bold text-sm">{editingBuildingId ? "Modifier l'immeuble" : 'Nouvel Immeuble'}</h3>
+                  <button onClick={closeBuildingModal} className="text-slate-400 font-bold text-sm">✕</button>
                 </div>
 
                 <form onSubmit={handleAddBuilding} className="p-6 space-y-4">
@@ -5091,9 +5318,36 @@ const INITIAL_BUILDINGS = [
                     />
                   </div>
 
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Étages</label>
+                      <input
+                        type="number" min="1" placeholder="5"
+                        value={newBuilding.floors} onChange={(e) => setNewBuilding({ ...newBuilding, floors: e.target.value })}
+                        className="w-full bg-slate-50 border rounded-xl px-4 py-2 text-xs outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 mb-1">Client</label>
+                      <input
+                        type="text" placeholder="Syndic, société..."
+                        value={newBuilding.client} onChange={(e) => setNewBuilding({ ...newBuilding, client: e.target.value })}
+                        className="w-full bg-slate-50 border rounded-xl px-4 py-2 text-xs outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Contact</label>
+                    <input
+                      type="text" placeholder="Nom et téléphone du contact"
+                      value={newBuilding.contact} onChange={(e) => setNewBuilding({ ...newBuilding, contact: e.target.value })}
+                      className="w-full bg-slate-50 border rounded-xl px-4 py-2 text-xs outline-none"
+                    />
+                  </div>
+
                   <div className="flex justify-end gap-2 text-xs font-bold">
-                    <button type="button" onClick={() => setShowAddBuildingModal(false)} className="px-4 py-2 border rounded-xl">Annuler</button>
-                    <button type="submit" className="px-4 py-2 bg-indigo-600 text-white rounded-xl">Créer</button>
+                    <button type="button" onClick={closeBuildingModal} className="px-4 py-2 border rounded-xl">Annuler</button>
+                    <button type="submit" className="px-4 py-2 bg-indigo-600 text-white rounded-xl">{editingBuildingId ? 'Enregistrer' : 'Créer'}</button>
                   </div>
                 </form>
               </div>
