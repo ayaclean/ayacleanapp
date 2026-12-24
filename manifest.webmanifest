@@ -1,6 +1,6 @@
 {
   "background_color": "#4f46e5",
-  "description": "Gestion Aya Clean : agents, bâtiments, tickets et pointages.",
+  "description": "Gestion Ayana Clean : agents, bâtiments, tickets et pointages.",
   "display": "standalone",
   "icons": [
     {
@@ -11,10 +11,10 @@
     }
   ],
   "lang": "fr",
-  "name": "Aya Clean",
+  "name": "Ayana Clean",
   "orientation": "portrait",
   "scope": "/ayacleanapp/",
-  "short_name": "Aya Clean",
+  "short_name": "Ayana Clean",
   "start_url": "/ayacleanapp/",
   "theme_color": "#4f46e5"
 }
