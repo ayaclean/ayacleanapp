@@ -2,7 +2,7 @@
    Stratégie : network-first pour la page (jamais de vieille version bloquée),
    cache en secours hors-ligne seulement.
    Les appels API Supabase ne sont JAMAIS mis en cache (synchro toujours fraîche). */
-const CACHE = 'ayanaclean-v4';
+const CACHE = 'ayanaclean-v5';
 const CORE = [
   './',
   './index.html',
