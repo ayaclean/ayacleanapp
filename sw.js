@@ -1,8 +1,8 @@
-/* Aya Clean — service worker prudent.
+/* Ayana Clean — service worker prudent.
    Stratégie : network-first pour la page (jamais de vieille version bloquée),
    cache en secours hors-ligne seulement.
    Les appels API Supabase ne sont JAMAIS mis en cache (synchro toujours fraîche). */
-const CACHE = 'ayaclean-v1';
+const CACHE = 'ayanaclean-v2';
 const CORE = [
   './',
   './index.html',
