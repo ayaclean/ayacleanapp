@@ -840,6 +840,15 @@ function App() {
     _useState48 = _slicedToArray(_useState47, 2),
     notification = _useState48[0],
     setNotification = _useState48[1];
+  var _assistantInputState = useState(''),
+    assistantInput = _assistantInputState[0],
+    setAssistantInput = _assistantInputState[1];
+  var _assistantLoadingState = useState(false),
+    assistantLoading = _assistantLoadingState[0],
+    setAssistantLoading = _assistantLoadingState[1];
+  var _assistantMessageState = useState(''),
+    assistantMessage = _assistantMessageState[0],
+    setAssistantMessage = _assistantMessageState[1];
   var _useState49 = useState(null),
     _useState50 = _slicedToArray(_useState49, 2),
     cameraError = _useState50[0],
@@ -1622,6 +1631,115 @@ function App() {
     }
     return handleUpdateTicketStatus;
   }();
+  // Assistant IA : demande en français -> Edge Function assistant-ia
+  // -> action structurée exécutée ici (mêmes insert/update que l'UI).
+  var handleAssistantSubmit = (e) => {
+        if (e) e.preventDefault();
+        const demande = assistantInput.trim();
+        if (!demande || assistantLoading) return;
+        setAssistantLoading(true);
+        setAssistantMessage('');
+        const openTickets = tickets.filter(t => t.status !== 'Résolu').slice(0, 50);
+        fetch(dbConfig.url + '/functions/v1/assistant-ia', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: dbConfig.anonKey,
+            Authorization: 'Bearer ' + dbConfig.anonKey
+          },
+          body: JSON.stringify({
+            demande: demande,
+            batiments: buildings.map(b => ({ id: b.id, name: b.name })),
+            agents: agents.map(a => ({ id: a.id, name: a.name })),
+            ticketsOuverts: openTickets.map(t => ({ id: t.id, title: t.title, buildingId: t.buildingId, status: t.status, priority: t.priority }))
+          })
+        })
+          .then(res => res.json().catch(() => ({})).then(data => ({ ok: res.ok, status: res.status, data: data })))
+          .then(({ ok, status, data }) => {
+            if (!ok || !data || data.erreur) {
+              setAssistantMessage((data && data.erreur) || (status === 404
+                ? "L'assistant IA n'est pas encore déployé sur le serveur."
+                : "L'assistant IA n'a pas répondu, réessaie."));
+              return;
+            }
+            if (data.action === 'clarification') {
+              setAssistantMessage(data.question || 'Peux-tu préciser ta demande ?');
+              return;
+            }
+            if (data.action === 'creer' && data.ticket) {
+              const t = data.ticket;
+              const building = buildings.find(b => b.id === t.buildingId);
+              if (!building) {
+                setAssistantMessage("Je n'ai pas trouvé le bâtiment, précise lequel.");
+                return;
+              }
+              const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+              const created = {
+                id: 't' + Date.now(),
+                title: t.title,
+                buildingId: t.buildingId,
+                floor: t.floor || 'RDC',
+                category: t.category || 'Propreté',
+                priority: t.priority || 'Moyenne',
+                status: 'À faire',
+                description: t.description || t.title,
+                agentId: t.agentId || 'none',
+                photoBefore: 'https://placehold.co/600x450/fee2e2/991b1b?text=AVANT:' + encodeURIComponent(t.title),
+                photoAfter: '',
+                createdAt: now,
+                updates: [{ date: now, user: 'Assistant IA', text: "Ticket créé via l'assistant IA" }]
+              };
+              if (created.agentId !== 'none') {
+                created.updates.push({
+                  date: now,
+                  user: 'Système',
+                  text: 'Ticket attribué à ' + ((agents.find(a => a.id === created.agentId) || {}).name || "l'agent")
+                });
+              }
+              setTickets(prev => prev.some(x => x.id === created.id) ? prev : [created, ...prev]);
+              if (supabaseClient) {
+                supabaseClient.from('tickets').insert([created])
+                  .then(() => fetchDataFromSupabase())
+                  .catch(err => console.error(err));
+              }
+              setAssistantInput('');
+              setAssistantMessage(data.message || ('Ticket créé : ' + created.title + ' (' + building.name + ').'));
+              triggerNotification("Ticket créé par l'assistant IA !");
+              return;
+            }
+            if (data.action === 'fermer' && data.ticketId) {
+              const target = tickets.find(x => x.id === data.ticketId);
+              if (!target) {
+                setAssistantMessage("Je n'ai pas trouvé ce ticket, il est peut-être déjà fermé.");
+                return;
+              }
+              const timestamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+              const payload = {
+                status: 'Résolu',
+                updates: [...(target.updates || []), {
+                  date: timestamp,
+                  user: 'Assistant IA',
+                  text: data.commentaire || "Ticket fermé via l'assistant IA"
+                }],
+                photoAfter: target.photoAfter || ('https://placehold.co/600x450/dcfce7/166534?text=APRES:' + encodeURIComponent(target.title) + '+Traite'),
+                resolvedAt: timestamp
+              };
+              setTickets(prev => prev.map(x => x.id === target.id ? { ...x, ...payload } : x));
+              if (supabaseClient) {
+                supabaseClient.from('tickets').update(payload).eq('id', target.id)
+                  .then(() => fetchDataFromSupabase())
+                  .catch(err => console.error(err));
+              }
+              setAssistantInput('');
+              setAssistantMessage(data.message || ('Ticket fermé : ' + target.title + '.'));
+              triggerNotification("Ticket fermé par l'assistant IA !");
+              return;
+            }
+            setAssistantMessage("Je n'ai pas compris la réponse de l'assistant, réessaie.");
+          })
+          .catch(() => setAssistantMessage("Impossible de joindre l'assistant IA, vérifie ta connexion."))
+          .finally(() => setAssistantLoading(false));
+      };
   var handleAddPhotoAfter = /*#__PURE__*/function () {
     var _handleAddPhotoAfter = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee8(ticketId, url) {
       var _agents$find3;
@@ -2340,7 +2458,34 @@ function App() {
     }, "G\xE9rer les tickets \u2192")));
   }))), activeTab === 'tickets' && /*#__PURE__*/React.createElement("div", {
     className: "space-y-6"
-  }, currentRole !== 'manager' && /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-gradient-to-r from-indigo-600 to-violet-600 rounded-3xl p-5 shadow-md text-white space-y-3"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-2"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "text-lg"
+  }, "✨"), /*#__PURE__*/React.createElement("h3", {
+    className: "font-bold text-base"
+  }, "Assistant IA")), /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-indigo-100"
+  }, "Écris ta demande, l'assistant crée ou ferme le ticket pour toi. Ex. « crée un ticket fuite d'eau au 3e étage de la Tour Horizon, priorité haute » ou « ferme le ticket fuite d'eau, c'est réparé »."), /*#__PURE__*/React.createElement("form", {
+    onSubmit: handleAssistantSubmit,
+    className: "flex gap-2"
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "text",
+    value: assistantInput,
+    onChange: function onChange(e) {
+      return setAssistantInput(e.target.value);
+    },
+    placeholder: "Écris ta demande…",
+    className: "flex-1 min-w-0 bg-white border border-transparent rounded-xl px-4 py-3 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-white/60"
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "submit",
+    disabled: assistantLoading || !assistantInput.trim(),
+    className: "shrink-0 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold px-5 py-3 rounded-xl text-sm transition-all cursor-pointer"
+  }, assistantLoading ? '…' : 'Envoyer')), assistantMessage && /*#__PURE__*/React.createElement("p", {
+    className: "text-sm bg-white/15 rounded-xl px-4 py-3"
+  }, assistantMessage)), currentRole !== 'manager' && /*#__PURE__*/React.createElement("div", {
     className: "bg-white border border-indigo-100 rounded-3xl p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-6"
   }, /*#__PURE__*/React.createElement("div", {
     className: "space-y-2"
@@ -3548,6 +3693,9 @@ const INITIAL_BUILDINGS = [
       
       const [agentComment, setAgentComment] = useState('');
       const [notification, setNotification] = useState(null);
+      const [assistantInput, setAssistantInput] = useState('');
+      const [assistantLoading, setAssistantLoading] = useState(false);
+      const [assistantMessage, setAssistantMessage] = useState('');
       const [cameraError, setCameraError] = useState(null);
 
       // États formulaire connexion
@@ -4133,6 +4281,116 @@ const INITIAL_BUILDINGS = [
         if (selectedTicketDetail && selectedTicketDetail.id === ticketId) {
           setSelectedTicketDetail({ ...selectedTicketDetail, ...payload });
         }
+      };
+
+      // Assistant IA : demande en français -> Edge Function assistant-ia
+      // -> action structurée exécutée ici (mêmes insert/update que l'UI).
+      const handleAssistantSubmit = (e) => {
+        if (e) e.preventDefault();
+        const demande = assistantInput.trim();
+        if (!demande || assistantLoading) return;
+        setAssistantLoading(true);
+        setAssistantMessage('');
+        const openTickets = tickets.filter(t => t.status !== 'Résolu').slice(0, 50);
+        fetch(dbConfig.url + '/functions/v1/assistant-ia', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: dbConfig.anonKey,
+            Authorization: 'Bearer ' + dbConfig.anonKey
+          },
+          body: JSON.stringify({
+            demande: demande,
+            batiments: buildings.map(b => ({ id: b.id, name: b.name })),
+            agents: agents.map(a => ({ id: a.id, name: a.name })),
+            ticketsOuverts: openTickets.map(t => ({ id: t.id, title: t.title, buildingId: t.buildingId, status: t.status, priority: t.priority }))
+          })
+        })
+          .then(res => res.json().catch(() => ({})).then(data => ({ ok: res.ok, status: res.status, data: data })))
+          .then(({ ok, status, data }) => {
+            if (!ok || !data || data.erreur) {
+              setAssistantMessage((data && data.erreur) || (status === 404
+                ? "L'assistant IA n'est pas encore déployé sur le serveur."
+                : "L'assistant IA n'a pas répondu, réessaie."));
+              return;
+            }
+            if (data.action === 'clarification') {
+              setAssistantMessage(data.question || 'Peux-tu préciser ta demande ?');
+              return;
+            }
+            if (data.action === 'creer' && data.ticket) {
+              const t = data.ticket;
+              const building = buildings.find(b => b.id === t.buildingId);
+              if (!building) {
+                setAssistantMessage("Je n'ai pas trouvé le bâtiment, précise lequel.");
+                return;
+              }
+              const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+              const created = {
+                id: 't' + Date.now(),
+                title: t.title,
+                buildingId: t.buildingId,
+                floor: t.floor || 'RDC',
+                category: t.category || 'Propreté',
+                priority: t.priority || 'Moyenne',
+                status: 'À faire',
+                description: t.description || t.title,
+                agentId: t.agentId || 'none',
+                photoBefore: 'https://placehold.co/600x450/fee2e2/991b1b?text=AVANT:' + encodeURIComponent(t.title),
+                photoAfter: '',
+                createdAt: now,
+                updates: [{ date: now, user: 'Assistant IA', text: "Ticket créé via l'assistant IA" }]
+              };
+              if (created.agentId !== 'none') {
+                created.updates.push({
+                  date: now,
+                  user: 'Système',
+                  text: 'Ticket attribué à ' + ((agents.find(a => a.id === created.agentId) || {}).name || "l'agent")
+                });
+              }
+              setTickets(prev => prev.some(x => x.id === created.id) ? prev : [created, ...prev]);
+              if (supabaseClient) {
+                supabaseClient.from('tickets').insert([created])
+                  .then(() => fetchDataFromSupabase())
+                  .catch(err => console.error(err));
+              }
+              setAssistantInput('');
+              setAssistantMessage(data.message || ('Ticket créé : ' + created.title + ' (' + building.name + ').'));
+              triggerNotification("Ticket créé par l'assistant IA !");
+              return;
+            }
+            if (data.action === 'fermer' && data.ticketId) {
+              const target = tickets.find(x => x.id === data.ticketId);
+              if (!target) {
+                setAssistantMessage("Je n'ai pas trouvé ce ticket, il est peut-être déjà fermé.");
+                return;
+              }
+              const timestamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+              const payload = {
+                status: 'Résolu',
+                updates: [...(target.updates || []), {
+                  date: timestamp,
+                  user: 'Assistant IA',
+                  text: data.commentaire || "Ticket fermé via l'assistant IA"
+                }],
+                photoAfter: target.photoAfter || ('https://placehold.co/600x450/dcfce7/166534?text=APRES:' + encodeURIComponent(target.title) + '+Traite'),
+                resolvedAt: timestamp
+              };
+              setTickets(prev => prev.map(x => x.id === target.id ? { ...x, ...payload } : x));
+              if (supabaseClient) {
+                supabaseClient.from('tickets').update(payload).eq('id', target.id)
+                  .then(() => fetchDataFromSupabase())
+                  .catch(err => console.error(err));
+              }
+              setAssistantInput('');
+              setAssistantMessage(data.message || ('Ticket fermé : ' + target.title + '.'));
+              triggerNotification("Ticket fermé par l'assistant IA !");
+              return;
+            }
+            setAssistantMessage("Je n'ai pas compris la réponse de l'assistant, réessaie.");
+          })
+          .catch(() => setAssistantMessage("Impossible de joindre l'assistant IA, vérifie ta connexion."))
+          .finally(() => setAssistantLoading(false));
       };
 
       const handleAddPhotoBefore = async (ticketId, url) => {
@@ -4815,6 +5073,34 @@ const INITIAL_BUILDINGS = [
               {/* 3. TÂCHES / TICKETS */}
               {activeTab === 'tickets' && (
                 <div className="space-y-6">
+
+                  {/* Assistant IA tickets */}
+                  <div className="bg-gradient-to-r from-indigo-600 to-violet-600 rounded-3xl p-5 shadow-md text-white space-y-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-lg">✨</span>
+                      <h3 className="font-bold text-base">Assistant IA</h3>
+                    </div>
+                    <p className="text-xs text-indigo-100">Écris ta demande, l'assistant crée ou ferme le ticket pour toi. Ex. « crée un ticket fuite d'eau au 3e étage de la Tour Horizon, priorité haute » ou « ferme le ticket fuite d'eau, c'est réparé ».</p>
+                    <form onSubmit={handleAssistantSubmit} className="flex gap-2">
+                      <input
+                        type="text"
+                        value={assistantInput}
+                        onChange={(e) => setAssistantInput(e.target.value)}
+                        placeholder="Écris ta demande…"
+                        className="flex-1 min-w-0 bg-white border border-transparent rounded-xl px-4 py-3 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-white/60"
+                      />
+                      <button
+                        type="submit"
+                        disabled={assistantLoading || !assistantInput.trim()}
+                        className="shrink-0 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold px-5 py-3 rounded-xl text-sm transition-all cursor-pointer"
+                      >
+                        {assistantLoading ? '…' : 'Envoyer'}
+                      </button>
+                    </form>
+                    {assistantMessage && (
+                      <p className="text-sm bg-white/15 rounded-xl px-4 py-3">{assistantMessage}</p>
+                    )}
+                  </div>
                   
                   {/* Bandeau de pointage (Agents) */}
                   {currentRole !== 'manager' && (
