@@ -1,0 +1,7 @@
+# Configuration Supabase — Ayana Clean
+# La fonction assistant-ia est appelée par l'appli avec la clé publique
+# publishable (pas un JWT) : la vérification JWT doit rester désactivée.
+# Voir supabase/functions/assistant-ia/README.md pour le déploiement.
+
+[functions.assistant-ia]
+verify_jwt = false
