@@ -846,9 +846,15 @@ function App() {
   var _assistantLoadingState = useState(false),
     assistantLoading = _assistantLoadingState[0],
     setAssistantLoading = _assistantLoadingState[1];
-  var _assistantMessageState = useState(''),
-    assistantMessage = _assistantMessageState[0],
-    setAssistantMessage = _assistantMessageState[1];
+  var _assistantOpenState = useState(false),
+    assistantOpen = _assistantOpenState[0],
+    setAssistantOpen = _assistantOpenState[1];
+  var _assistantMessagesState = useState([]),
+    assistantMessages = _assistantMessagesState[0],
+    setAssistantMessages = _assistantMessagesState[1];
+  var _assistantPendingState = useState(null),
+    assistantPending = _assistantPendingState[0],
+    setAssistantPending = _assistantPendingState[1];
   var _useState49 = useState(null),
     _useState50 = _slicedToArray(_useState49, 2),
     cameraError = _useState50[0],
@@ -1631,114 +1637,299 @@ function App() {
     }
     return handleUpdateTicketStatus;
   }();
-  // Assistant IA : demande en français -> Edge Function assistant-ia
-  // -> action structurée exécutée ici (mêmes insert/update que l'UI).
-  var handleAssistantSubmit = (e) => {
+      // Assistant IA (widget flottant) : demande en français -> Edge Function
+      // assistant-ia -> action structurée exécutée ici (mêmes mécanismes que
+      // l'UI). Timeout 30 s + messages explicites : avant, un serveur qui ne
+      // répondait pas bloquait le bouton sur « … » sans aucun retour.
+      const assistantNow = () => new Date().toISOString().slice(0, 16).replace('T', ' ');
+      const assistantSay = (text) => {
+        setAssistantMessages(prev => [...prev, { role: 'assistant', text: text }]);
+      };
+
+      const executeAssistantAction = async (data) => {
+        const now = assistantNow();
+        if (data.action === 'reponse') return data.message;
+        if (data.action === 'clarification') return data.question || 'Peux-tu préciser ta demande ?';
+
+        if (data.action === 'creer' && data.ticket) {
+          const t = data.ticket;
+          const building = buildings.find(b => b.id === t.buildingId);
+          if (!building) return "Je n'ai pas trouvé le bâtiment, précise lequel.";
+          const created = {
+            id: 't' + Date.now(),
+            title: t.title,
+            buildingId: t.buildingId,
+            floor: t.floor || 'RDC',
+            category: t.category || 'Propreté',
+            priority: t.priority || 'Moyenne',
+            status: 'À faire',
+            description: t.description || t.title,
+            agentId: t.agentId || 'none',
+            photoBefore: 'https://placehold.co/600x450/fee2e2/991b1b?text=AVANT:' + encodeURIComponent(t.title),
+            photoAfter: '',
+            createdAt: now,
+            updates: [{ date: now, user: 'Assistant IA', text: "Ticket créé via l'assistant IA" }]
+          };
+          if (created.agentId !== 'none') {
+            created.updates.push({
+              date: now,
+              user: 'Système',
+              text: 'Ticket attribué à ' + ((agents.find(a => a.id === created.agentId) || {}).name || "l'agent")
+            });
+          }
+          setTickets(prev => prev.some(x => x.id === created.id) ? prev : [created, ...prev]);
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('tickets').insert([created]);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Ticket créé par l'assistant IA !");
+          return data.message || ('Ticket créé : ' + created.title + ' (' + building.name + ').');
+        }
+
+        if (data.action === 'fermer' && data.ticketId) {
+          const target = tickets.find(x => x.id === data.ticketId);
+          if (!target) return "Je n'ai pas trouvé ce ticket, il est peut-être déjà fermé.";
+          const payload = {
+            status: 'Résolu',
+            updates: [...(target.updates || []), {
+              date: now,
+              user: 'Assistant IA',
+              text: data.commentaire || "Ticket fermé via l'assistant IA"
+            }],
+            photoAfter: target.photoAfter || ('https://placehold.co/600x450/dcfce7/166534?text=APRES:' + encodeURIComponent(target.title) + '+Traite'),
+            resolvedAt: now
+          };
+          setTickets(prev => prev.map(x => x.id === target.id ? { ...x, ...payload } : x));
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('tickets').update(payload).eq('id', target.id);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Ticket fermé par l'assistant IA !");
+          return data.message || ('Ticket fermé : ' + target.title + '.');
+        }
+
+        if (data.action === 'modifier_ticket' && data.ticketId && data.champs) {
+          const target = tickets.find(x => x.id === data.ticketId);
+          if (!target) return "Je n'ai pas trouvé ce ticket.";
+          const payload = { ...data.champs };
+          payload.updates = [...(target.updates || []), {
+            date: now,
+            user: 'Assistant IA',
+            text: "Ticket modifié via l'assistant IA"
+          }];
+          if (payload.status === 'Résolu' && target.status !== 'Résolu') {
+            payload.resolvedAt = now;
+            payload.photoAfter = target.photoAfter || ('https://placehold.co/600x450/dcfce7/166534?text=APRES:' + encodeURIComponent(target.title) + '+Traite');
+          }
+          setTickets(prev => prev.map(x => x.id === target.id ? { ...x, ...payload } : x));
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('tickets').update(payload).eq('id', target.id);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Ticket modifié par l'assistant IA !");
+          return data.message || ('Ticket modifié : ' + target.title + '.');
+        }
+
+        if (data.action === 'supprimer_ticket' && data.ticketId) {
+          const target = tickets.find(x => x.id === data.ticketId);
+          if (!target) return "Je n'ai pas trouvé ce ticket.";
+          await handleDeleteTicket(target.id);
+          return data.message || ('Ticket supprimé : ' + target.title + '.');
+        }
+
+        if (data.action === 'creer_batiment' && data.batiment) {
+          const colors = ['bg-indigo-100 text-indigo-600', 'bg-emerald-100 text-emerald-600', 'bg-amber-100 text-amber-600', 'bg-sky-100 text-sky-600', 'bg-rose-100 text-rose-600'];
+          const created = {
+            id: 'b' + Date.now(),
+            name: data.batiment.name,
+            address: data.batiment.address || '',
+            floors: Number(data.batiment.floors) || 1,
+            client: data.batiment.client || '',
+            contact: data.batiment.contact || '',
+            imageColor: colors[Math.floor(Math.random() * colors.length)]
+          };
+          setBuildings(prev => prev.some(b => b.id === created.id) ? prev : [...prev, created]);
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('buildings').insert([created]);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Bâtiment créé par l'assistant IA !");
+          return data.message || ('Bâtiment créé : ' + created.name + '.');
+        }
+
+        if (data.action === 'modifier_batiment' && data.buildingId && data.champs) {
+          const target = buildings.find(b => b.id === data.buildingId);
+          if (!target) return "Je n'ai pas trouvé ce bâtiment.";
+          setBuildings(prev => prev.map(b => b.id === target.id ? { ...b, ...data.champs } : b));
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('buildings').update(data.champs).eq('id', target.id);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Bâtiment modifié par l'assistant IA !");
+          return data.message || ('Bâtiment modifié : ' + target.name + '.');
+        }
+
+        if (data.action === 'supprimer_batiment' && data.buildingId) {
+          const target = buildings.find(b => b.id === data.buildingId);
+          if (!target) return "Je n'ai pas trouvé ce bâtiment.";
+          await handleDeleteBuilding(target.id);
+          return data.message || ('Bâtiment supprimé : ' + target.name + '.');
+        }
+
+        if (data.action === 'creer_agent' && data.agent) {
+          const slug = data.agent.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '');
+          const email = (data.agent.email || (slug + '@ayaclean.fr')).toLowerCase();
+          if (agents.some(a => (a.email || '').toLowerCase() === email)) {
+            return 'Un agent utilise déjà ' + email + ', je n\'ai rien créé.';
+          }
+          const tempPassword = 'Ayana-' + Math.random().toString(36).slice(2, 8);
+          const salt = ayacleanNewSalt();
+          const colors = ['bg-purple-500', 'bg-pink-500', 'bg-teal-500', 'bg-orange-500', 'bg-indigo-500', 'bg-emerald-500', 'bg-cyan-500', 'bg-rose-500'];
+          const created = {
+            id: 'a' + Date.now(),
+            name: data.agent.name,
+            email: email,
+            passwordSalt: salt,
+            passwordHash: await ayacleanHashPassword(salt, tempPassword),
+            phone: data.agent.phone || 'Non renseigné',
+            status: data.agent.status || 'En service',
+            rating: 5.0,
+            avatarColor: colors[Math.floor(Math.random() * colors.length)]
+          };
+          setAgents(prev => prev.some(a => a.id === created.id) ? prev : [...prev, created]);
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('agents').insert(ayacleanStripAgentSecrets([created]));
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Agent créé par l'assistant IA !");
+          return (data.message || ('Agent créé : ' + created.name + '.')) +
+            ' Identifiants : ' + email + ' / mot de passe temporaire ' + tempPassword + ' (note-le, il ne sera plus affiché).';
+        }
+
+        if (data.action === 'modifier_agent' && data.agentId && data.champs) {
+          const target = agents.find(a => a.id === data.agentId);
+          if (!target) return "Je n'ai pas trouvé cet agent.";
+          setAgents(prev => prev.map(a => a.id === target.id ? { ...a, ...data.champs } : a));
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('agents').update(data.champs).eq('id', target.id);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Agent modifié par l'assistant IA !");
+          return data.message || ('Agent modifié : ' + target.name + '.');
+        }
+
+        if (data.action === 'supprimer_agent' && data.agentId) {
+          const target = agents.find(a => a.id === data.agentId);
+          if (!target) return "Je n'ai pas trouvé cet agent.";
+          await handleDeleteAgent(target.id);
+          return data.message || ('Agent supprimé : ' + target.name + '.');
+        }
+
+        return "Je n'ai pas compris la réponse de l'assistant, réessaie.";
+      };
+
+      const handleAssistantConfirm = async (yes) => {
+        const pending = assistantPending;
+        setAssistantPending(null);
+        if (!pending) return;
+        if (!yes) {
+          assistantSay("D'accord, je n'ai rien supprimé.");
+          return;
+        }
+        setAssistantLoading(true);
+        try {
+          assistantSay(await executeAssistantAction(pending));
+        } catch (err) {
+          console.error(err);
+          assistantSay("Ça n'a pas marché, réessaie ou fais-le à la main dans l'appli.");
+        } finally {
+          setAssistantLoading(false);
+        }
+      };
+
+      const handleAssistantSubmit = async (e) => {
         if (e) e.preventDefault();
         const demande = assistantInput.trim();
         if (!demande || assistantLoading) return;
+        const historique = assistantMessages.slice(-6).map(m => ({
+          role: m.role,
+          content: m.text.slice(0, 300)
+        }));
+        setAssistantMessages(prev => [...prev, { role: 'user', text: demande }]);
+        setAssistantInput('');
         setAssistantLoading(true);
-        setAssistantMessage('');
-        const openTickets = tickets.filter(t => t.status !== 'Résolu').slice(0, 50);
-        fetch(dbConfig.url + '/functions/v1/assistant-ia', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            apikey: dbConfig.anonKey,
-            Authorization: 'Bearer ' + dbConfig.anonKey
-          },
-          body: JSON.stringify({
-            demande: demande,
-            batiments: buildings.map(b => ({ id: b.id, name: b.name })),
-            agents: agents.map(a => ({ id: a.id, name: a.name })),
-            ticketsOuverts: openTickets.map(t => ({ id: t.id, title: t.title, buildingId: t.buildingId, status: t.status, priority: t.priority }))
-          })
-        })
-          .then(res => res.json().catch(() => ({})).then(data => ({ ok: res.ok, status: res.status, data: data })))
-          .then(({ ok, status, data }) => {
-            if (!ok || !data || data.erreur) {
-              setAssistantMessage((data && data.erreur) || (status === 404
-                ? "L'assistant IA n'est pas encore déployé sur le serveur."
-                : "L'assistant IA n'a pas répondu, réessaie."));
-              return;
-            }
-            if (data.action === 'clarification') {
-              setAssistantMessage(data.question || 'Peux-tu préciser ta demande ?');
-              return;
-            }
-            if (data.action === 'creer' && data.ticket) {
-              const t = data.ticket;
-              const building = buildings.find(b => b.id === t.buildingId);
-              if (!building) {
-                setAssistantMessage("Je n'ai pas trouvé le bâtiment, précise lequel.");
-                return;
-              }
-              const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
-              const created = {
-                id: 't' + Date.now(),
-                title: t.title,
-                buildingId: t.buildingId,
-                floor: t.floor || 'RDC',
-                category: t.category || 'Propreté',
-                priority: t.priority || 'Moyenne',
-                status: 'À faire',
-                description: t.description || t.title,
-                agentId: t.agentId || 'none',
-                photoBefore: 'https://placehold.co/600x450/fee2e2/991b1b?text=AVANT:' + encodeURIComponent(t.title),
-                photoAfter: '',
-                createdAt: now,
-                updates: [{ date: now, user: 'Assistant IA', text: "Ticket créé via l'assistant IA" }]
-              };
-              if (created.agentId !== 'none') {
-                created.updates.push({
-                  date: now,
-                  user: 'Système',
-                  text: 'Ticket attribué à ' + ((agents.find(a => a.id === created.agentId) || {}).name || "l'agent")
-                });
-              }
-              setTickets(prev => prev.some(x => x.id === created.id) ? prev : [created, ...prev]);
-              if (supabaseClient) {
-                supabaseClient.from('tickets').insert([created])
-                  .then(() => fetchDataFromSupabase())
-                  .catch(err => console.error(err));
-              }
-              setAssistantInput('');
-              setAssistantMessage(data.message || ('Ticket créé : ' + created.title + ' (' + building.name + ').'));
-              triggerNotification("Ticket créé par l'assistant IA !");
-              return;
-            }
-            if (data.action === 'fermer' && data.ticketId) {
-              const target = tickets.find(x => x.id === data.ticketId);
-              if (!target) {
-                setAssistantMessage("Je n'ai pas trouvé ce ticket, il est peut-être déjà fermé.");
-                return;
-              }
-              const timestamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
-              const payload = {
-                status: 'Résolu',
-                updates: [...(target.updates || []), {
-                  date: timestamp,
-                  user: 'Assistant IA',
-                  text: data.commentaire || "Ticket fermé via l'assistant IA"
-                }],
-                photoAfter: target.photoAfter || ('https://placehold.co/600x450/dcfce7/166534?text=APRES:' + encodeURIComponent(target.title) + '+Traite'),
-                resolvedAt: timestamp
-              };
-              setTickets(prev => prev.map(x => x.id === target.id ? { ...x, ...payload } : x));
-              if (supabaseClient) {
-                supabaseClient.from('tickets').update(payload).eq('id', target.id)
-                  .then(() => fetchDataFromSupabase())
-                  .catch(err => console.error(err));
-              }
-              setAssistantInput('');
-              setAssistantMessage(data.message || ('Ticket fermé : ' + target.title + '.'));
-              triggerNotification("Ticket fermé par l'assistant IA !");
-              return;
-            }
-            setAssistantMessage("Je n'ai pas compris la réponse de l'assistant, réessaie.");
-          })
-          .catch(() => setAssistantMessage("Impossible de joindre l'assistant IA, vérifie ta connexion."))
-          .finally(() => setAssistantLoading(false));
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 30000) : null;
+        try {
+          const res = await fetch(dbConfig.url + '/functions/v1/assistant-ia', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              apikey: dbConfig.anonKey,
+              Authorization: 'Bearer ' + dbConfig.anonKey
+            },
+            signal: controller ? controller.signal : undefined,
+            body: JSON.stringify({
+              demande: demande,
+              historique: historique,
+              batiments: buildings.map(b => ({ id: b.id, name: b.name, address: b.address, floors: b.floors, client: b.client, contact: b.contact })),
+              agents: agents.map(a => ({ id: a.id, name: a.name, email: a.email, phone: a.phone, status: a.status })),
+              tickets: tickets.slice(0, 80).map(t => ({ id: t.id, title: t.title, buildingId: t.buildingId, agentId: t.agentId, floor: t.floor, category: t.category, status: t.status, priority: t.priority, createdAt: t.createdAt })),
+              ticketsOuverts: tickets.filter(t => t.status !== 'Résolu').slice(0, 50).map(t => ({ id: t.id, title: t.title, buildingId: t.buildingId, status: t.status, priority: t.priority })),
+              pointages: checkIns.slice(0, 30).map(c => ({
+                id: c.id,
+                agent: (agents.find(a => a.id === c.agentId) || {}).name || c.agentId,
+                batiment: (buildings.find(b => b.id === c.buildingId) || {}).name || c.buildingId,
+                type: c.type,
+                timestamp: c.timestamp
+              }))
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data || data.erreur) {
+            assistantSay((data && data.erreur) || (res.status === 404
+              ? "L'assistant IA n'est pas encore déployé sur le serveur."
+              : "L'assistant IA n'a pas répondu correctement (erreur " + res.status + "), réessaie."));
+            return;
+          }
+          if (data.confirmation) {
+            setAssistantPending(data);
+            assistantSay(data.question || 'Tu confirmes ?');
+            return;
+          }
+          assistantSay(await executeAssistantAction(data));
+        } catch (err) {
+          if (err && err.name === 'AbortError') {
+            assistantSay("L'assistant IA met trop de temps à répondre (plus de 30 secondes). Le serveur ne répond pas : réessaie dans un instant, ou fais-le à la main dans l'appli.");
+          } else {
+            console.error(err);
+            assistantSay("Impossible de joindre l'assistant IA, vérifie ta connexion puis réessaie.");
+          }
+        } finally {
+          if (timer) clearTimeout(timer);
+          setAssistantLoading(false);
+        }
       };
   var handleAddPhotoAfter = /*#__PURE__*/function () {
     var _handleAddPhotoAfter = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee8(ticketId, url) {
@@ -2151,7 +2342,60 @@ function App() {
     className: "w-5 h-5"
   }, notification.type === 'success' ? /*#__PURE__*/React.createElement(Icons.CheckCircle2, null) : /*#__PURE__*/React.createElement(Icons.AlertCircle, null)), /*#__PURE__*/React.createElement("span", {
     className: "font-semibold"
-  }, notification.message)), /*#__PURE__*/React.createElement("header", {
+  }, notification.message)), assistantOpen && /*#__PURE__*/React.createElement("div", {
+    className: "bg-white rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden",
+    style: { position: 'fixed', bottom: 96, right: 16, zIndex: 60, width: 'min(92vw, 380px)', height: 'min(70vh, 560px)' }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "bg-gradient-to-r from-indigo-600 to-violet-600 text-white px-4 py-3 flex items-center justify-between shrink-0"
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("p", {
+    className: "font-bold text-sm"
+  }, "✨ Assistant IA"), /*#__PURE__*/React.createElement("p", {
+    className: "text-[11px] text-indigo-100"
+  }, "Tickets, bâtiments, agents, pointages : demande-moi.")), /*#__PURE__*/React.createElement("button", {
+    onClick: function onClick() { return setAssistantOpen(false); },
+    className: "text-white/80 hover:text-white font-bold text-sm cursor-pointer"
+  }, "✕")), /*#__PURE__*/React.createElement("div", {
+    className: "flex-1 overflow-y-auto p-3 space-y-2 bg-slate-50"
+  }, assistantMessages.length === 0 && /*#__PURE__*/React.createElement("p", {
+    className: "text-xs text-slate-500 bg-white border border-slate-200 rounded-2xl px-3 py-2"
+  }, "Ex. « crée un ticket fuite d'eau au 3e étage de la Tour Horizon, priorité haute », « combien de tickets ouverts ? », « qui est en service ? », « ajoute un bâtiment Le Parc, 5 étages »."), assistantMessages.map(function (m, i) {
+    return /*#__PURE__*/React.createElement("div", {
+      key: i,
+      className: m.role === 'user' ? 'flex justify-end' : 'flex justify-start'
+    }, /*#__PURE__*/React.createElement("p", {
+      className: m.role === 'user' ? 'bg-indigo-600 text-white text-sm rounded-2xl rounded-br-md px-3 py-2 max-w-[85%] whitespace-pre-wrap' : 'bg-white border border-slate-200 text-slate-800 text-sm rounded-2xl rounded-bl-md px-3 py-2 max-w-[85%] whitespace-pre-wrap'
+    }, m.text));
+  }), assistantLoading && /*#__PURE__*/React.createElement("div", {
+    className: "flex justify-start"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "bg-white border border-slate-200 text-slate-500 text-sm rounded-2xl rounded-bl-md px-3 py-2"
+  }, "L'assistant réfléchit…")), assistantPending && !assistantLoading && /*#__PURE__*/React.createElement("div", {
+    className: "flex gap-2"
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: function onClick() { return handleAssistantConfirm(true); },
+    className: "flex-1 bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm py-2 rounded-xl cursor-pointer"
+  }, "Oui, supprimer"), /*#__PURE__*/React.createElement("button", {
+    onClick: function onClick() { return handleAssistantConfirm(false); },
+    className: "flex-1 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-sm py-2 rounded-xl cursor-pointer"
+  }, "Non, annuler"))), /*#__PURE__*/React.createElement("form", {
+    onSubmit: handleAssistantSubmit,
+    className: "flex gap-2 p-3 border-t border-slate-200 bg-white shrink-0"
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "text",
+    value: assistantInput,
+    onChange: function onChange(e) { return setAssistantInput(e.target.value); },
+    placeholder: "Écris ta demande…",
+    className: "flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "submit",
+    disabled: assistantLoading || !assistantInput.trim(),
+    className: "shrink-0 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold px-4 py-2.5 rounded-xl text-sm cursor-pointer"
+  }, assistantLoading ? '…' : 'Envoyer'))), /*#__PURE__*/React.createElement("button", {
+    onClick: function onClick() { return setAssistantOpen(!assistantOpen); },
+    "aria-label": "Assistant IA",
+    className: "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-2xl flex items-center justify-center cursor-pointer hover:scale-105 transition-transform",
+    style: { position: 'fixed', bottom: 24, right: 16, zIndex: 60, width: 56, height: 56, borderRadius: 9999, fontSize: 24 }
+  }, assistantOpen ? '✕' : '✨'), /*#__PURE__*/React.createElement("header", {
     className: "bg-white border-b border-slate-200 sticky top-0 z-40 px-4 py-3 sm:px-6"
   }, /*#__PURE__*/React.createElement("div", {
     className: "max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4"
@@ -2458,34 +2702,7 @@ function App() {
     }, "G\xE9rer les tickets \u2192")));
   }))), activeTab === 'tickets' && /*#__PURE__*/React.createElement("div", {
     className: "space-y-6"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "bg-gradient-to-r from-indigo-600 to-violet-600 rounded-3xl p-5 shadow-md text-white space-y-3"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "flex items-center gap-2"
-  }, /*#__PURE__*/React.createElement("span", {
-    className: "text-lg"
-  }, "✨"), /*#__PURE__*/React.createElement("h3", {
-    className: "font-bold text-base"
-  }, "Assistant IA")), /*#__PURE__*/React.createElement("p", {
-    className: "text-xs text-indigo-100"
-  }, "Écris ta demande, l'assistant crée ou ferme le ticket pour toi. Ex. « crée un ticket fuite d'eau au 3e étage de la Tour Horizon, priorité haute » ou « ferme le ticket fuite d'eau, c'est réparé »."), /*#__PURE__*/React.createElement("form", {
-    onSubmit: handleAssistantSubmit,
-    className: "flex gap-2"
-  }, /*#__PURE__*/React.createElement("input", {
-    type: "text",
-    value: assistantInput,
-    onChange: function onChange(e) {
-      return setAssistantInput(e.target.value);
-    },
-    placeholder: "Écris ta demande…",
-    className: "flex-1 min-w-0 bg-white border border-transparent rounded-xl px-4 py-3 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-white/60"
-  }), /*#__PURE__*/React.createElement("button", {
-    type: "submit",
-    disabled: assistantLoading || !assistantInput.trim(),
-    className: "shrink-0 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold px-5 py-3 rounded-xl text-sm transition-all cursor-pointer"
-  }, assistantLoading ? '…' : 'Envoyer')), assistantMessage && /*#__PURE__*/React.createElement("p", {
-    className: "text-sm bg-white/15 rounded-xl px-4 py-3"
-  }, assistantMessage)), currentRole !== 'manager' && /*#__PURE__*/React.createElement("div", {
+  }, currentRole !== 'manager' && /*#__PURE__*/React.createElement("div", {
     className: "bg-white border border-indigo-100 rounded-3xl p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-6"
   }, /*#__PURE__*/React.createElement("div", {
     className: "space-y-2"
@@ -3695,7 +3912,9 @@ const INITIAL_BUILDINGS = [
       const [notification, setNotification] = useState(null);
       const [assistantInput, setAssistantInput] = useState('');
       const [assistantLoading, setAssistantLoading] = useState(false);
-      const [assistantMessage, setAssistantMessage] = useState('');
+      const [assistantOpen, setAssistantOpen] = useState(false);
+      const [assistantMessages, setAssistantMessages] = useState([]);
+      const [assistantPending, setAssistantPending] = useState(null);
       const [cameraError, setCameraError] = useState(null);
 
       // États formulaire connexion
@@ -4283,114 +4502,299 @@ const INITIAL_BUILDINGS = [
         }
       };
 
-      // Assistant IA : demande en français -> Edge Function assistant-ia
-      // -> action structurée exécutée ici (mêmes insert/update que l'UI).
-      const handleAssistantSubmit = (e) => {
+      // Assistant IA (widget flottant) : demande en français -> Edge Function
+      // assistant-ia -> action structurée exécutée ici (mêmes mécanismes que
+      // l'UI). Timeout 30 s + messages explicites : avant, un serveur qui ne
+      // répondait pas bloquait le bouton sur « … » sans aucun retour.
+      const assistantNow = () => new Date().toISOString().slice(0, 16).replace('T', ' ');
+      const assistantSay = (text) => {
+        setAssistantMessages(prev => [...prev, { role: 'assistant', text: text }]);
+      };
+
+      const executeAssistantAction = async (data) => {
+        const now = assistantNow();
+        if (data.action === 'reponse') return data.message;
+        if (data.action === 'clarification') return data.question || 'Peux-tu préciser ta demande ?';
+
+        if (data.action === 'creer' && data.ticket) {
+          const t = data.ticket;
+          const building = buildings.find(b => b.id === t.buildingId);
+          if (!building) return "Je n'ai pas trouvé le bâtiment, précise lequel.";
+          const created = {
+            id: 't' + Date.now(),
+            title: t.title,
+            buildingId: t.buildingId,
+            floor: t.floor || 'RDC',
+            category: t.category || 'Propreté',
+            priority: t.priority || 'Moyenne',
+            status: 'À faire',
+            description: t.description || t.title,
+            agentId: t.agentId || 'none',
+            photoBefore: 'https://placehold.co/600x450/fee2e2/991b1b?text=AVANT:' + encodeURIComponent(t.title),
+            photoAfter: '',
+            createdAt: now,
+            updates: [{ date: now, user: 'Assistant IA', text: "Ticket créé via l'assistant IA" }]
+          };
+          if (created.agentId !== 'none') {
+            created.updates.push({
+              date: now,
+              user: 'Système',
+              text: 'Ticket attribué à ' + ((agents.find(a => a.id === created.agentId) || {}).name || "l'agent")
+            });
+          }
+          setTickets(prev => prev.some(x => x.id === created.id) ? prev : [created, ...prev]);
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('tickets').insert([created]);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Ticket créé par l'assistant IA !");
+          return data.message || ('Ticket créé : ' + created.title + ' (' + building.name + ').');
+        }
+
+        if (data.action === 'fermer' && data.ticketId) {
+          const target = tickets.find(x => x.id === data.ticketId);
+          if (!target) return "Je n'ai pas trouvé ce ticket, il est peut-être déjà fermé.";
+          const payload = {
+            status: 'Résolu',
+            updates: [...(target.updates || []), {
+              date: now,
+              user: 'Assistant IA',
+              text: data.commentaire || "Ticket fermé via l'assistant IA"
+            }],
+            photoAfter: target.photoAfter || ('https://placehold.co/600x450/dcfce7/166534?text=APRES:' + encodeURIComponent(target.title) + '+Traite'),
+            resolvedAt: now
+          };
+          setTickets(prev => prev.map(x => x.id === target.id ? { ...x, ...payload } : x));
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('tickets').update(payload).eq('id', target.id);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Ticket fermé par l'assistant IA !");
+          return data.message || ('Ticket fermé : ' + target.title + '.');
+        }
+
+        if (data.action === 'modifier_ticket' && data.ticketId && data.champs) {
+          const target = tickets.find(x => x.id === data.ticketId);
+          if (!target) return "Je n'ai pas trouvé ce ticket.";
+          const payload = { ...data.champs };
+          payload.updates = [...(target.updates || []), {
+            date: now,
+            user: 'Assistant IA',
+            text: "Ticket modifié via l'assistant IA"
+          }];
+          if (payload.status === 'Résolu' && target.status !== 'Résolu') {
+            payload.resolvedAt = now;
+            payload.photoAfter = target.photoAfter || ('https://placehold.co/600x450/dcfce7/166534?text=APRES:' + encodeURIComponent(target.title) + '+Traite');
+          }
+          setTickets(prev => prev.map(x => x.id === target.id ? { ...x, ...payload } : x));
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('tickets').update(payload).eq('id', target.id);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Ticket modifié par l'assistant IA !");
+          return data.message || ('Ticket modifié : ' + target.title + '.');
+        }
+
+        if (data.action === 'supprimer_ticket' && data.ticketId) {
+          const target = tickets.find(x => x.id === data.ticketId);
+          if (!target) return "Je n'ai pas trouvé ce ticket.";
+          await handleDeleteTicket(target.id);
+          return data.message || ('Ticket supprimé : ' + target.title + '.');
+        }
+
+        if (data.action === 'creer_batiment' && data.batiment) {
+          const colors = ['bg-indigo-100 text-indigo-600', 'bg-emerald-100 text-emerald-600', 'bg-amber-100 text-amber-600', 'bg-sky-100 text-sky-600', 'bg-rose-100 text-rose-600'];
+          const created = {
+            id: 'b' + Date.now(),
+            name: data.batiment.name,
+            address: data.batiment.address || '',
+            floors: Number(data.batiment.floors) || 1,
+            client: data.batiment.client || '',
+            contact: data.batiment.contact || '',
+            imageColor: colors[Math.floor(Math.random() * colors.length)]
+          };
+          setBuildings(prev => prev.some(b => b.id === created.id) ? prev : [...prev, created]);
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('buildings').insert([created]);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Bâtiment créé par l'assistant IA !");
+          return data.message || ('Bâtiment créé : ' + created.name + '.');
+        }
+
+        if (data.action === 'modifier_batiment' && data.buildingId && data.champs) {
+          const target = buildings.find(b => b.id === data.buildingId);
+          if (!target) return "Je n'ai pas trouvé ce bâtiment.";
+          setBuildings(prev => prev.map(b => b.id === target.id ? { ...b, ...data.champs } : b));
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('buildings').update(data.champs).eq('id', target.id);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Bâtiment modifié par l'assistant IA !");
+          return data.message || ('Bâtiment modifié : ' + target.name + '.');
+        }
+
+        if (data.action === 'supprimer_batiment' && data.buildingId) {
+          const target = buildings.find(b => b.id === data.buildingId);
+          if (!target) return "Je n'ai pas trouvé ce bâtiment.";
+          await handleDeleteBuilding(target.id);
+          return data.message || ('Bâtiment supprimé : ' + target.name + '.');
+        }
+
+        if (data.action === 'creer_agent' && data.agent) {
+          const slug = data.agent.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '');
+          const email = (data.agent.email || (slug + '@ayaclean.fr')).toLowerCase();
+          if (agents.some(a => (a.email || '').toLowerCase() === email)) {
+            return 'Un agent utilise déjà ' + email + ', je n\'ai rien créé.';
+          }
+          const tempPassword = 'Ayana-' + Math.random().toString(36).slice(2, 8);
+          const salt = ayacleanNewSalt();
+          const colors = ['bg-purple-500', 'bg-pink-500', 'bg-teal-500', 'bg-orange-500', 'bg-indigo-500', 'bg-emerald-500', 'bg-cyan-500', 'bg-rose-500'];
+          const created = {
+            id: 'a' + Date.now(),
+            name: data.agent.name,
+            email: email,
+            passwordSalt: salt,
+            passwordHash: await ayacleanHashPassword(salt, tempPassword),
+            phone: data.agent.phone || 'Non renseigné',
+            status: data.agent.status || 'En service',
+            rating: 5.0,
+            avatarColor: colors[Math.floor(Math.random() * colors.length)]
+          };
+          setAgents(prev => prev.some(a => a.id === created.id) ? prev : [...prev, created]);
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('agents').insert(ayacleanStripAgentSecrets([created]));
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Agent créé par l'assistant IA !");
+          return (data.message || ('Agent créé : ' + created.name + '.')) +
+            ' Identifiants : ' + email + ' / mot de passe temporaire ' + tempPassword + ' (note-le, il ne sera plus affiché).';
+        }
+
+        if (data.action === 'modifier_agent' && data.agentId && data.champs) {
+          const target = agents.find(a => a.id === data.agentId);
+          if (!target) return "Je n'ai pas trouvé cet agent.";
+          setAgents(prev => prev.map(a => a.id === target.id ? { ...a, ...data.champs } : a));
+          if (supabaseClient) {
+            try {
+              const { error } = await supabaseClient.from('agents').update(data.champs).eq('id', target.id);
+              if (error) throw error;
+              fetchDataFromSupabase();
+            } catch (err) { console.error(err); }
+          }
+          triggerNotification("Agent modifié par l'assistant IA !");
+          return data.message || ('Agent modifié : ' + target.name + '.');
+        }
+
+        if (data.action === 'supprimer_agent' && data.agentId) {
+          const target = agents.find(a => a.id === data.agentId);
+          if (!target) return "Je n'ai pas trouvé cet agent.";
+          await handleDeleteAgent(target.id);
+          return data.message || ('Agent supprimé : ' + target.name + '.');
+        }
+
+        return "Je n'ai pas compris la réponse de l'assistant, réessaie.";
+      };
+
+      const handleAssistantConfirm = async (yes) => {
+        const pending = assistantPending;
+        setAssistantPending(null);
+        if (!pending) return;
+        if (!yes) {
+          assistantSay("D'accord, je n'ai rien supprimé.");
+          return;
+        }
+        setAssistantLoading(true);
+        try {
+          assistantSay(await executeAssistantAction(pending));
+        } catch (err) {
+          console.error(err);
+          assistantSay("Ça n'a pas marché, réessaie ou fais-le à la main dans l'appli.");
+        } finally {
+          setAssistantLoading(false);
+        }
+      };
+
+      const handleAssistantSubmit = async (e) => {
         if (e) e.preventDefault();
         const demande = assistantInput.trim();
         if (!demande || assistantLoading) return;
+        const historique = assistantMessages.slice(-6).map(m => ({
+          role: m.role,
+          content: m.text.slice(0, 300)
+        }));
+        setAssistantMessages(prev => [...prev, { role: 'user', text: demande }]);
+        setAssistantInput('');
         setAssistantLoading(true);
-        setAssistantMessage('');
-        const openTickets = tickets.filter(t => t.status !== 'Résolu').slice(0, 50);
-        fetch(dbConfig.url + '/functions/v1/assistant-ia', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            apikey: dbConfig.anonKey,
-            Authorization: 'Bearer ' + dbConfig.anonKey
-          },
-          body: JSON.stringify({
-            demande: demande,
-            batiments: buildings.map(b => ({ id: b.id, name: b.name })),
-            agents: agents.map(a => ({ id: a.id, name: a.name })),
-            ticketsOuverts: openTickets.map(t => ({ id: t.id, title: t.title, buildingId: t.buildingId, status: t.status, priority: t.priority }))
-          })
-        })
-          .then(res => res.json().catch(() => ({})).then(data => ({ ok: res.ok, status: res.status, data: data })))
-          .then(({ ok, status, data }) => {
-            if (!ok || !data || data.erreur) {
-              setAssistantMessage((data && data.erreur) || (status === 404
-                ? "L'assistant IA n'est pas encore déployé sur le serveur."
-                : "L'assistant IA n'a pas répondu, réessaie."));
-              return;
-            }
-            if (data.action === 'clarification') {
-              setAssistantMessage(data.question || 'Peux-tu préciser ta demande ?');
-              return;
-            }
-            if (data.action === 'creer' && data.ticket) {
-              const t = data.ticket;
-              const building = buildings.find(b => b.id === t.buildingId);
-              if (!building) {
-                setAssistantMessage("Je n'ai pas trouvé le bâtiment, précise lequel.");
-                return;
-              }
-              const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
-              const created = {
-                id: 't' + Date.now(),
-                title: t.title,
-                buildingId: t.buildingId,
-                floor: t.floor || 'RDC',
-                category: t.category || 'Propreté',
-                priority: t.priority || 'Moyenne',
-                status: 'À faire',
-                description: t.description || t.title,
-                agentId: t.agentId || 'none',
-                photoBefore: 'https://placehold.co/600x450/fee2e2/991b1b?text=AVANT:' + encodeURIComponent(t.title),
-                photoAfter: '',
-                createdAt: now,
-                updates: [{ date: now, user: 'Assistant IA', text: "Ticket créé via l'assistant IA" }]
-              };
-              if (created.agentId !== 'none') {
-                created.updates.push({
-                  date: now,
-                  user: 'Système',
-                  text: 'Ticket attribué à ' + ((agents.find(a => a.id === created.agentId) || {}).name || "l'agent")
-                });
-              }
-              setTickets(prev => prev.some(x => x.id === created.id) ? prev : [created, ...prev]);
-              if (supabaseClient) {
-                supabaseClient.from('tickets').insert([created])
-                  .then(() => fetchDataFromSupabase())
-                  .catch(err => console.error(err));
-              }
-              setAssistantInput('');
-              setAssistantMessage(data.message || ('Ticket créé : ' + created.title + ' (' + building.name + ').'));
-              triggerNotification("Ticket créé par l'assistant IA !");
-              return;
-            }
-            if (data.action === 'fermer' && data.ticketId) {
-              const target = tickets.find(x => x.id === data.ticketId);
-              if (!target) {
-                setAssistantMessage("Je n'ai pas trouvé ce ticket, il est peut-être déjà fermé.");
-                return;
-              }
-              const timestamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
-              const payload = {
-                status: 'Résolu',
-                updates: [...(target.updates || []), {
-                  date: timestamp,
-                  user: 'Assistant IA',
-                  text: data.commentaire || "Ticket fermé via l'assistant IA"
-                }],
-                photoAfter: target.photoAfter || ('https://placehold.co/600x450/dcfce7/166534?text=APRES:' + encodeURIComponent(target.title) + '+Traite'),
-                resolvedAt: timestamp
-              };
-              setTickets(prev => prev.map(x => x.id === target.id ? { ...x, ...payload } : x));
-              if (supabaseClient) {
-                supabaseClient.from('tickets').update(payload).eq('id', target.id)
-                  .then(() => fetchDataFromSupabase())
-                  .catch(err => console.error(err));
-              }
-              setAssistantInput('');
-              setAssistantMessage(data.message || ('Ticket fermé : ' + target.title + '.'));
-              triggerNotification("Ticket fermé par l'assistant IA !");
-              return;
-            }
-            setAssistantMessage("Je n'ai pas compris la réponse de l'assistant, réessaie.");
-          })
-          .catch(() => setAssistantMessage("Impossible de joindre l'assistant IA, vérifie ta connexion."))
-          .finally(() => setAssistantLoading(false));
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 30000) : null;
+        try {
+          const res = await fetch(dbConfig.url + '/functions/v1/assistant-ia', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              apikey: dbConfig.anonKey,
+              Authorization: 'Bearer ' + dbConfig.anonKey
+            },
+            signal: controller ? controller.signal : undefined,
+            body: JSON.stringify({
+              demande: demande,
+              historique: historique,
+              batiments: buildings.map(b => ({ id: b.id, name: b.name, address: b.address, floors: b.floors, client: b.client, contact: b.contact })),
+              agents: agents.map(a => ({ id: a.id, name: a.name, email: a.email, phone: a.phone, status: a.status })),
+              tickets: tickets.slice(0, 80).map(t => ({ id: t.id, title: t.title, buildingId: t.buildingId, agentId: t.agentId, floor: t.floor, category: t.category, status: t.status, priority: t.priority, createdAt: t.createdAt })),
+              ticketsOuverts: tickets.filter(t => t.status !== 'Résolu').slice(0, 50).map(t => ({ id: t.id, title: t.title, buildingId: t.buildingId, status: t.status, priority: t.priority })),
+              pointages: checkIns.slice(0, 30).map(c => ({
+                id: c.id,
+                agent: (agents.find(a => a.id === c.agentId) || {}).name || c.agentId,
+                batiment: (buildings.find(b => b.id === c.buildingId) || {}).name || c.buildingId,
+                type: c.type,
+                timestamp: c.timestamp
+              }))
+            })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data || data.erreur) {
+            assistantSay((data && data.erreur) || (res.status === 404
+              ? "L'assistant IA n'est pas encore déployé sur le serveur."
+              : "L'assistant IA n'a pas répondu correctement (erreur " + res.status + "), réessaie."));
+            return;
+          }
+          if (data.confirmation) {
+            setAssistantPending(data);
+            assistantSay(data.question || 'Tu confirmes ?');
+            return;
+          }
+          assistantSay(await executeAssistantAction(data));
+        } catch (err) {
+          if (err && err.name === 'AbortError') {
+            assistantSay("L'assistant IA met trop de temps à répondre (plus de 30 secondes). Le serveur ne répond pas : réessaie dans un instant, ou fais-le à la main dans l'appli.");
+          } else {
+            console.error(err);
+            assistantSay("Impossible de joindre l'assistant IA, vérifie ta connexion puis réessaie.");
+          }
+        } finally {
+          if (timer) clearTimeout(timer);
+          setAssistantLoading(false);
+        }
       };
 
       const handleAddPhotoBefore = async (ticketId, url) => {
@@ -4711,6 +5115,73 @@ const INITIAL_BUILDINGS = [
               <span className="font-semibold">{notification.message}</span>
             </div>
           )}
+
+          {/* Assistant IA : widget flottant, visible sur tous les écrans */}
+          {assistantOpen && (
+            <div
+              className="bg-white rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
+              style={{ position: 'fixed', bottom: 96, right: 16, zIndex: 60, width: 'min(92vw, 380px)', height: 'min(70vh, 560px)' }}
+            >
+              <div className="bg-gradient-to-r from-indigo-600 to-violet-600 text-white px-4 py-3 flex items-center justify-between shrink-0">
+                <div>
+                  <p className="font-bold text-sm">✨ Assistant IA</p>
+                  <p className="text-[11px] text-indigo-100">Tickets, bâtiments, agents, pointages : demande-moi.</p>
+                </div>
+                <button onClick={() => setAssistantOpen(false)} className="text-white/80 hover:text-white font-bold text-sm cursor-pointer">✕</button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-3 space-y-2 bg-slate-50">
+                {assistantMessages.length === 0 && (
+                  <p className="text-xs text-slate-500 bg-white border border-slate-200 rounded-2xl px-3 py-2">
+                    Ex. « crée un ticket fuite d'eau au 3e étage de la Tour Horizon, priorité haute », « combien de tickets ouverts ? », « qui est en service ? », « ajoute un bâtiment Le Parc, 5 étages ».
+                  </p>
+                )}
+                {assistantMessages.map((m, i) => (
+                  <div key={i} className={m.role === 'user' ? 'flex justify-end' : 'flex justify-start'}>
+                    <p className={m.role === 'user'
+                      ? 'bg-indigo-600 text-white text-sm rounded-2xl rounded-br-md px-3 py-2 max-w-[85%] whitespace-pre-wrap'
+                      : 'bg-white border border-slate-200 text-slate-800 text-sm rounded-2xl rounded-bl-md px-3 py-2 max-w-[85%] whitespace-pre-wrap'}>
+                      {m.text}
+                    </p>
+                  </div>
+                ))}
+                {assistantLoading && (
+                  <div className="flex justify-start">
+                    <p className="bg-white border border-slate-200 text-slate-500 text-sm rounded-2xl rounded-bl-md px-3 py-2">L'assistant réfléchit…</p>
+                  </div>
+                )}
+                {assistantPending && !assistantLoading && (
+                  <div className="flex gap-2">
+                    <button onClick={() => handleAssistantConfirm(true)} className="flex-1 bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm py-2 rounded-xl cursor-pointer">Oui, supprimer</button>
+                    <button onClick={() => handleAssistantConfirm(false)} className="flex-1 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-sm py-2 rounded-xl cursor-pointer">Non, annuler</button>
+                  </div>
+                )}
+              </div>
+              <form onSubmit={handleAssistantSubmit} className="flex gap-2 p-3 border-t border-slate-200 bg-white shrink-0">
+                <input
+                  type="text"
+                  value={assistantInput}
+                  onChange={(e) => setAssistantInput(e.target.value)}
+                  placeholder="Écris ta demande…"
+                  className="flex-1 min-w-0 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <button
+                  type="submit"
+                  disabled={assistantLoading || !assistantInput.trim()}
+                  className="shrink-0 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold px-4 py-2.5 rounded-xl text-sm cursor-pointer"
+                >
+                  {assistantLoading ? '…' : 'Envoyer'}
+                </button>
+              </form>
+            </div>
+          )}
+          <button
+            onClick={() => setAssistantOpen(!assistantOpen)}
+            aria-label="Assistant IA"
+            className="bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-2xl flex items-center justify-center cursor-pointer hover:scale-105 transition-transform"
+            style={{ position: 'fixed', bottom: 24, right: 16, zIndex: 60, width: 56, height: 56, borderRadius: 9999, fontSize: 24 }}
+          >
+            {assistantOpen ? '✕' : '✨'}
+          </button>
 
           {/* Header */}
           <header className="bg-white border-b border-slate-200 sticky top-0 z-40 px-4 py-3 sm:px-6">
@@ -5074,34 +5545,6 @@ const INITIAL_BUILDINGS = [
               {activeTab === 'tickets' && (
                 <div className="space-y-6">
 
-                  {/* Assistant IA tickets */}
-                  <div className="bg-gradient-to-r from-indigo-600 to-violet-600 rounded-3xl p-5 shadow-md text-white space-y-3">
-                    <div className="flex items-center gap-2">
-                      <span className="text-lg">✨</span>
-                      <h3 className="font-bold text-base">Assistant IA</h3>
-                    </div>
-                    <p className="text-xs text-indigo-100">Écris ta demande, l'assistant crée ou ferme le ticket pour toi. Ex. « crée un ticket fuite d'eau au 3e étage de la Tour Horizon, priorité haute » ou « ferme le ticket fuite d'eau, c'est réparé ».</p>
-                    <form onSubmit={handleAssistantSubmit} className="flex gap-2">
-                      <input
-                        type="text"
-                        value={assistantInput}
-                        onChange={(e) => setAssistantInput(e.target.value)}
-                        placeholder="Écris ta demande…"
-                        className="flex-1 min-w-0 bg-white border border-transparent rounded-xl px-4 py-3 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-white/60"
-                      />
-                      <button
-                        type="submit"
-                        disabled={assistantLoading || !assistantInput.trim()}
-                        className="shrink-0 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-bold px-5 py-3 rounded-xl text-sm transition-all cursor-pointer"
-                      >
-                        {assistantLoading ? '…' : 'Envoyer'}
-                      </button>
-                    </form>
-                    {assistantMessage && (
-                      <p className="text-sm bg-white/15 rounded-xl px-4 py-3">{assistantMessage}</p>
-                    )}
-                  </div>
-                  
                   {/* Bandeau de pointage (Agents) */}
                   {currentRole !== 'manager' && (
                     <div className="bg-white border border-indigo-100 rounded-3xl p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-6">
