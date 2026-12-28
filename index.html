@@ -6337,6 +6337,13 @@ const INITIAL_BUILDINGS = [
       var panelOpen = false;
       var busy = false;
       var statusText = '';
+      // Enregistrement côté serveur : l'abonnement peut exister sur le
+      // téléphone sans être connu du serveur (ancien bug d'enregistrement).
+      // On suit donc séparément ce qui est vraiment enregistré.
+      var registeredEndpoint = null;
+      var registerError = '';
+      var registering = null;
+      var registerAttemptedFor = null;
       var rootEl = null;
       var buttonEl = null;
       var panelEl = null;
@@ -6382,33 +6389,84 @@ const INITIAL_BUILDINGS = [
         return headers;
       }
 
-      function saveSubscription(subscription) {
-        var json = subscription.toJSON();
-        var user = currentUser() || {};
-        return fetch(SUPABASE_URL + '/rest/v1/push_subscriptions?on_conflict=endpoint', {
-          method: 'POST',
-          headers: apiHeaders({ 'Prefer': 'resolution=merge-duplicates,return=minimal' }),
-          body: JSON.stringify({
-            endpoint: json.endpoint,
-            p256dh: json.keys && json.keys.p256dh,
-            auth: json.keys && json.keys.auth,
-            user_label: user.name || null,
-            user_role: user.role || null,
-            user_agent: (navigator.userAgent || '').slice(0, 200),
-            updated_at: new Date().toISOString()
-          })
-        }).then(function (res) {
-          if (!res.ok) throw new Error('Enregistrement refusé (' + res.status + ').');
-          try { localStorage.setItem('ayaclean_push_endpoint', json.endpoint); } catch (e) {}
-        });
-      }
-
       function deleteSubscription(endpoint) {
         return fetch(
           SUPABASE_URL + '/rest/v1/push_subscriptions?endpoint=eq.' +
             encodeURIComponent(endpoint),
           { method: 'DELETE', headers: apiHeaders() }
-        );
+        ).then(function (res) {
+          if (!res.ok) {
+            throw new Error('Enregistrement refusé par le serveur (' + res.status + '). Réessaie dans un moment.');
+          }
+          return res;
+        });
+      }
+
+      function insertSubscription(row) {
+        return fetch(SUPABASE_URL + '/rest/v1/push_subscriptions', {
+          method: 'POST',
+          headers: apiHeaders({ 'Prefer': 'return=minimal' }),
+          body: JSON.stringify(row)
+        });
+      }
+
+      function saveSubscription(subscription) {
+        var json = subscription.toJSON();
+        var user = currentUser() || {};
+        var row = {
+          endpoint: json.endpoint,
+          p256dh: json.keys && json.keys.p256dh,
+          auth: json.keys && json.keys.auth,
+          user_label: user.name || null,
+          user_role: user.role || null,
+          user_agent: (navigator.userAgent || '').slice(0, 200),
+          updated_at: new Date().toISOString()
+        };
+        // Enregistrement en insertion simple, vérifié contre le serveur
+        // réel le 28 décembre 2026 :
+        // - le mode fusion est refusé (401) : il exige une lecture de la
+        //   table, volontairement interdite pour que les adresses
+        //   d'abonnement ne soient pas listables ;
+        // - effacer ou modifier une ligne précise est sans effet sans
+        //   cette lecture (réponse 204, ligne toujours là) ;
+        // - l'insertion simple passe (201), et si cet appareil est déjà
+        //   enregistré, le serveur répond 409 « déjà présent », ce qui
+        //   vaut confirmation d'enregistrement.
+        return insertSubscription(row).then(function (res) {
+          if (!res.ok && res.status !== 409) {
+            throw new Error('Abonnement créé sur le téléphone, mais pas enregistré sur le serveur (' + res.status + '). Touche « Réessayer l\'enregistrement ».');
+          }
+          registeredEndpoint = json.endpoint;
+          registerError = '';
+          try { localStorage.setItem('ayaclean_push_endpoint', json.endpoint); } catch (e) {}
+        });
+      }
+
+      // S'assure que l'abonnement local est bien enregistré côté serveur.
+      // Une seule tentative automatique par appareil et par ouverture de
+      // l'appli ; le bouton « Réessayer » force une nouvelle tentative.
+      function ensureRegistered(subscription, force) {
+        if (!subscription) return Promise.resolve(false);
+        if (registeredEndpoint === subscription.endpoint) {
+          return Promise.resolve(true);
+        }
+        if (registering) return registering;
+        if (!force && registerAttemptedFor === subscription.endpoint) {
+          return Promise.resolve(false);
+        }
+        registerAttemptedFor = subscription.endpoint;
+        registering = saveSubscription(subscription).then(function () {
+          registering = null;
+          return true;
+        }).catch(function (err) {
+          registering = null;
+          registerError = (err && err.message)
+            ? err.message
+            : 'Enregistrement sur le serveur impossible pour le moment.';
+          if (panelOpen) render();
+          return false;
+        });
+        return registering;
       }
 
       function getRegistration() {
@@ -6471,6 +6529,9 @@ const INITIAL_BUILDINGS = [
             return subscription.unsubscribe();
           });
         }).then(function () {
+          registeredEndpoint = null;
+          registerError = '';
+          registerAttemptedFor = null;
           try { localStorage.removeItem('ayaclean_push_endpoint'); } catch (e) {}
           statusText = 'Notifications désactivées sur cet appareil.';
         }).catch(function () {
@@ -6488,6 +6549,16 @@ const INITIAL_BUILDINGS = [
         render();
         currentSubscription().then(function (subscription) {
           if (!subscription) throw new Error('Active d\'abord les notifications sur cet appareil.');
+          // Si l'abonnement local n'est pas encore connu du serveur
+          // (ancien bug), on l'enregistre d'abord au lieu de laisser le
+          // test échouer en 404.
+          return ensureRegistered(subscription, true).then(function (ok) {
+            if (!ok) {
+              throw new Error(registerError || 'Enregistrement sur le serveur impossible pour le moment. Réessaie dans un moment.');
+            }
+            return subscription;
+          });
+        }).then(function (subscription) {
           return fetch(FUNCTION_URL, {
             method: 'POST',
             headers: apiHeaders(),
@@ -6602,15 +6673,45 @@ const INITIAL_BUILDINGS = [
         state.textContent = statusText || 'Vérification de cet appareil…';
         currentSubscription().then(function (subscription) {
           if (!panelOpen) return;
+          // Abonnement local pas encore enregistré côté serveur : on
+          // retente automatiquement une fois à l'ouverture du panneau,
+          // pour réparer les appareils touchés par l'ancien bug sans
+          // obliger à désactiver puis réactiver.
+          if (subscription && currentUser() &&
+              registeredEndpoint !== subscription.endpoint &&
+              !registerError) {
+            ensureRegistered(subscription, false).then(function () {
+              if (panelOpen && !busy) render();
+            });
+          }
           // Ne pas écraser un message d'action récent.
           if (!statusText) {
-            state.textContent = subscription
-              ? 'Activées sur cet appareil ✅'
-              : 'Pas encore activées sur cet appareil.';
+            if (!subscription) {
+              state.textContent = 'Pas encore activées sur cet appareil.';
+            } else if (registeredEndpoint === subscription.endpoint) {
+              state.textContent = 'Activées sur cet appareil ✅';
+            } else if (registerError) {
+              state.textContent = registerError;
+            } else {
+              state.textContent = 'Enregistrement sur le serveur en cours…';
+            }
           }
           var old = panelEl.querySelectorAll('button');
           for (var i = 0; i < old.length; i++) old[i].remove();
           if (subscription) {
+            if (registeredEndpoint !== subscription.endpoint && registerError) {
+              panelEl.appendChild(actionButton('Réessayer l\'enregistrement', function () {
+                statusText = '';
+                registerError = '';
+                ensureRegistered(subscription, true).then(function (ok) {
+                  statusText = ok
+                    ? 'Activées sur cet appareil ✅'
+                    : (registerError || 'Enregistrement impossible pour le moment.');
+                  render();
+                });
+                render();
+              }, true));
+            }
             panelEl.appendChild(actionButton('Envoyer un test', sendTest, true));
             panelEl.appendChild(actionButton('Désactiver sur cet appareil', disableNotifications, false));
           } else {
@@ -6620,12 +6721,14 @@ const INITIAL_BUILDINGS = [
       }
 
       function refreshSubscription() {
-        // Si l'appareil est déjà abonné, rafraîchir son enregistrement
-        // (nom de l'utilisateur connecté, date) sans rien demander.
+        // Si l'appareil est déjà abonné, (ré)enregistrer son abonnement
+        // côté serveur sans rien demander : ça répare aussi les appareils
+        // dont l'abonnement local n'avait jamais été enregistré. Un échec
+        // n'est plus avalé en silence : il s'affichera dans le panneau.
         if (!pushSupported() || Notification.permission !== 'granted') return;
         currentSubscription().then(function (subscription) {
           if (subscription && currentUser()) {
-            saveSubscription(subscription).catch(function () {});
+            ensureRegistered(subscription, false);
           }
         });
       }
