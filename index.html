@@ -22,6 +22,321 @@
       });
     }
   </script>
+  <!-- Notifications push Ayana Clean (Web Push) : bouton cloche en bas à gauche.
+       Module autonome en JavaScript simple, indépendant du code React :
+       activation / désactivation, abonnement enregistré dans Supabase
+       (table push_subscriptions), envoi assuré par l'Edge Function
+       notifications-push. Sur iPhone, les notifications n'existent que si
+       l'appli est installée sur l'écran d'accueil (iOS 16.4+) et ouverte
+       depuis son icône. -->
+  <script>
+    (function () {
+      'use strict';
+      var SUPABASE_URL = 'https://yookohpsfxdkltwvyrcm.supabase.co';
+      // Clé publique publishable, déjà présente dans le code de l'appli :
+      // ce n'est pas un secret.
+      var PUBLISHABLE_KEY = 'sb_publishable_3e9cdp4BE7_BhMuOcCic1Q_RldLT36x';
+      var FUNCTION_URL = SUPABASE_URL + '/functions/v1/notifications-push';
+
+      var panelOpen = false;
+      var busy = false;
+      var statusText = '';
+      var rootEl = null;
+      var buttonEl = null;
+      var panelEl = null;
+
+      function currentUser() {
+        try {
+          var raw = localStorage.getItem('ayaclean_current_user');
+          return raw ? JSON.parse(raw) : null;
+        } catch (e) { return null; }
+      }
+
+      function isIOS() {
+        return /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+      }
+
+      function isStandalone() {
+        return window.matchMedia('(display-mode: standalone)').matches ||
+          window.navigator.standalone === true;
+      }
+
+      function pushSupported() {
+        return 'serviceWorker' in navigator &&
+          'PushManager' in window &&
+          'Notification' in window;
+      }
+
+      function urlBase64ToUint8Array(base64String) {
+        var padding = '='.repeat((4 - base64String.length % 4) % 4);
+        var base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+        var raw = window.atob(base64);
+        var output = new Uint8Array(raw.length);
+        for (var i = 0; i < raw.length; i++) output[i] = raw.charCodeAt(i);
+        return output;
+      }
+
+      function apiHeaders(extra) {
+        var headers = {
+          'apikey': PUBLISHABLE_KEY,
+          'Authorization': 'Bearer ' + PUBLISHABLE_KEY,
+          'Content-Type': 'application/json'
+        };
+        if (extra) for (var k in extra) headers[k] = extra[k];
+        return headers;
+      }
+
+      function saveSubscription(subscription) {
+        var json = subscription.toJSON();
+        var user = currentUser() || {};
+        return fetch(SUPABASE_URL + '/rest/v1/push_subscriptions?on_conflict=endpoint', {
+          method: 'POST',
+          headers: apiHeaders({ 'Prefer': 'resolution=merge-duplicates,return=minimal' }),
+          body: JSON.stringify({
+            endpoint: json.endpoint,
+            p256dh: json.keys && json.keys.p256dh,
+            auth: json.keys && json.keys.auth,
+            user_label: user.name || null,
+            user_role: user.role || null,
+            user_agent: (navigator.userAgent || '').slice(0, 200),
+            updated_at: new Date().toISOString()
+          })
+        }).then(function (res) {
+          if (!res.ok) throw new Error('Enregistrement refusé (' + res.status + ').');
+          try { localStorage.setItem('ayaclean_push_endpoint', json.endpoint); } catch (e) {}
+        });
+      }
+
+      function deleteSubscription(endpoint) {
+        return fetch(
+          SUPABASE_URL + '/rest/v1/push_subscriptions?endpoint=eq.' +
+            encodeURIComponent(endpoint),
+          { method: 'DELETE', headers: apiHeaders() }
+        );
+      }
+
+      function getRegistration() {
+        return navigator.serviceWorker.ready;
+      }
+
+      function currentSubscription() {
+        if (!pushSupported()) return Promise.resolve(null);
+        return getRegistration().then(function (reg) {
+          return reg.pushManager.getSubscription();
+        }).catch(function () { return null; });
+      }
+
+      function enableNotifications() {
+        if (busy) return;
+        busy = true;
+        statusText = 'Activation en cours…';
+        render();
+        // La demande d'autorisation doit partir du toucher de l'utilisateur,
+        // surtout sur iPhone : on la lance tout de suite.
+        Notification.requestPermission().then(function (permission) {
+          if (permission !== 'granted') {
+            throw new Error('Autorisation refusée. Tu peux la réactiver dans les réglages du téléphone, notifications de l\'appli Ayana Clean.');
+          }
+          return fetch(FUNCTION_URL + '?action=public-key', {
+            headers: apiHeaders()
+          });
+        }).then(function (res) {
+          if (!res.ok) throw new Error('Serveur de notifications injoignable (' + res.status + '). Réessaie dans un moment.');
+          return res.json();
+        }).then(function (data) {
+          if (!data.publicKey) throw new Error('Clé de notification manquante côté serveur.');
+          return getRegistration().then(function (reg) {
+            return reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(data.publicKey)
+            });
+          });
+        }).then(function (subscription) {
+          return saveSubscription(subscription);
+        }).then(function () {
+          statusText = 'Notifications activées sur cet appareil ✅';
+        }).catch(function (err) {
+          statusText = (err && err.message) ? err.message : 'Activation impossible sur cet appareil.';
+        }).then(function () {
+          busy = false;
+          render();
+        });
+      }
+
+      function disableNotifications() {
+        if (busy) return;
+        busy = true;
+        statusText = 'Désactivation en cours…';
+        render();
+        currentSubscription().then(function (subscription) {
+          if (!subscription) return null;
+          var endpoint = subscription.endpoint;
+          return deleteSubscription(endpoint).then(function () {
+            return subscription.unsubscribe();
+          });
+        }).then(function () {
+          try { localStorage.removeItem('ayaclean_push_endpoint'); } catch (e) {}
+          statusText = 'Notifications désactivées sur cet appareil.';
+        }).catch(function () {
+          statusText = 'Désactivation impossible, réessaie.';
+        }).then(function () {
+          busy = false;
+          render();
+        });
+      }
+
+      function sendTest() {
+        if (busy) return;
+        busy = true;
+        statusText = 'Envoi du test…';
+        render();
+        currentSubscription().then(function (subscription) {
+          if (!subscription) throw new Error('Active d\'abord les notifications sur cet appareil.');
+          return fetch(FUNCTION_URL, {
+            method: 'POST',
+            headers: apiHeaders(),
+            body: JSON.stringify({ action: 'test', endpoint: subscription.endpoint })
+          });
+        }).then(function (res) {
+          if (!res.ok) throw new Error('Test refusé par le serveur (' + res.status + ').');
+          return res.json();
+        }).then(function (data) {
+          statusText = data.sent > 0
+            ? 'Test envoyé : la notification doit arriver tout de suite.'
+            : 'Test non livré : désactive puis réactive les notifications.';
+        }).catch(function (err) {
+          statusText = (err && err.message) ? err.message : 'Test impossible.';
+        }).then(function () {
+          busy = false;
+          render();
+        });
+      }
+
+      function buildUi() {
+        rootEl = document.createElement('div');
+        rootEl.id = 'ayana-push-root';
+        rootEl.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:9998;' +
+          'font-family:Inter,system-ui,sans-serif;';
+
+        buttonEl = document.createElement('button');
+        buttonEl.type = 'button';
+        buttonEl.setAttribute('aria-label', 'Notifications Ayana Clean');
+        buttonEl.textContent = '🔔';
+        buttonEl.style.cssText = 'width:52px;height:52px;border-radius:9999px;border:none;' +
+          'background:#496b57;color:#fff;font-size:22px;cursor:pointer;' +
+          'box-shadow:0 8px 24px rgba(0,0,0,.25);';
+        buttonEl.addEventListener('click', function () {
+          panelOpen = !panelOpen;
+          render();
+        });
+
+        panelEl = document.createElement('div');
+        panelEl.style.cssText = 'position:absolute;left:0;bottom:64px;width:300px;max-width:86vw;' +
+          'background:#fff;color:#1e293b;border-radius:16px;padding:16px;' +
+          'box-shadow:0 16px 40px rgba(0,0,0,.28);display:none;';
+
+        rootEl.appendChild(panelEl);
+        rootEl.appendChild(buttonEl);
+        document.body.appendChild(rootEl);
+      }
+
+      function actionButton(label, handler, primary) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = label;
+        btn.disabled = busy;
+        btn.style.cssText = 'display:block;width:100%;margin-top:10px;padding:11px 14px;' +
+          'border-radius:12px;border:none;cursor:pointer;font-size:14px;font-weight:700;' +
+          (primary
+            ? 'background:#496b57;color:#fff;'
+            : 'background:#f1f5f9;color:#334155;') +
+          (busy ? 'opacity:.55;' : '');
+        btn.addEventListener('click', handler);
+        return btn;
+      }
+
+      function render() {
+        if (!rootEl) return;
+        // Visible seulement une fois connecté dans l'appli.
+        rootEl.style.display = currentUser() ? 'block' : 'none';
+        panelEl.style.display = panelOpen ? 'block' : 'none';
+        if (!panelOpen) return;
+
+        panelEl.innerHTML = '';
+        var title = document.createElement('p');
+        title.textContent = '🔔 Notifications';
+        title.style.cssText = 'margin:0 0 6px;font-size:16px;font-weight:800;';
+        panelEl.appendChild(title);
+
+        var intro = document.createElement('p');
+        intro.textContent = 'Nouveau ticket, ticket fermé et pointage des agents, même quand l\'appli est fermée.';
+        intro.style.cssText = 'margin:0;font-size:13px;line-height:1.45;color:#475569;';
+        panelEl.appendChild(intro);
+
+        var state = document.createElement('p');
+        state.style.cssText = 'margin:10px 0 0;font-size:13px;line-height:1.45;font-weight:600;';
+        panelEl.appendChild(state);
+
+        if (!pushSupported()) {
+          state.textContent = isIOS() && !isStandalone()
+            ? 'Sur iPhone, ajoute d\'abord l\'appli à l\'écran d\'accueil (Partager → Sur l\'écran d\'accueil), puis ouvre-la depuis son icône pour activer les notifications.'
+            : 'Les notifications ne sont pas disponibles dans ce navigateur.';
+          return;
+        }
+
+        if (Notification.permission === 'denied') {
+          state.textContent = 'Notifications bloquées pour cette appli. Réactive-les dans les réglages du téléphone, puis reviens ici.';
+          return;
+        }
+
+        state.textContent = statusText || 'Vérification de cet appareil…';
+        currentSubscription().then(function (subscription) {
+          if (!panelOpen) return;
+          // Ne pas écraser un message d'action récent.
+          if (!statusText) {
+            state.textContent = subscription
+              ? 'Activées sur cet appareil ✅'
+              : 'Pas encore activées sur cet appareil.';
+          }
+          var old = panelEl.querySelectorAll('button');
+          for (var i = 0; i < old.length; i++) old[i].remove();
+          if (subscription) {
+            panelEl.appendChild(actionButton('Envoyer un test', sendTest, true));
+            panelEl.appendChild(actionButton('Désactiver sur cet appareil', disableNotifications, false));
+          } else {
+            panelEl.appendChild(actionButton('Activer les notifications', enableNotifications, true));
+          }
+        });
+      }
+
+      function refreshSubscription() {
+        // Si l'appareil est déjà abonné, rafraîchir son enregistrement
+        // (nom de l'utilisateur connecté, date) sans rien demander.
+        if (!pushSupported() || Notification.permission !== 'granted') return;
+        currentSubscription().then(function (subscription) {
+          if (subscription && currentUser()) {
+            saveSubscription(subscription).catch(function () {});
+          }
+        });
+      }
+
+      function init() {
+        buildUi();
+        render();
+        refreshSubscription();
+        // La connexion / déconnexion se fait dans l'appli React : on suit
+        // l'état pour montrer ou cacher la cloche.
+        setInterval(render, 2000);
+        window.addEventListener('storage', render);
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+      } else {
+        init();
+      }
+    })();
+  </script>
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Tailwind Configuration pour les animations personnalisées -->
