@@ -5,3 +5,6 @@
 
 [functions.assistant-ia]
 verify_jwt = false
+
+[functions.notifications-push]
+verify_jwt = false
